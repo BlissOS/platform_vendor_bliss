@@ -16,7 +16,7 @@ Override with an explicit export, e.g. `export BLISS_BUILDTYPE=UNOFFICIAL`, befo
 
 | Flag | Effect |
 |------|--------|
-| `--ota` | Also produce the Bliss OTA zip (x86: with `iso_img`; phones already get it from `mka blissify`) |
+| `--ota` | Also produce the OTA zip (x86: `iso_img` + `otapackage`; phones: `mka blissify`) |
 | `--ota-uri=URL` | Set `bliss.updater.uri` for the build; with `--ota` also write JSON + `ota-upload/` |
 | `--ota-channel=NAME` | Set `ro.bliss.ota.channel` for `{channel}` in the URI template |
 

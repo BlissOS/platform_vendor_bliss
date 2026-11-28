@@ -234,8 +234,9 @@ function blissify()
 
 	if bliss_is_x86_official_device "$device"; then
 		if [ "$build_ota" -eq 1 ]; then
-			echo "=> Building iso_img + blissify (OTA) for $device"
-			mka iso_img blissify
+			# otapackage (not mka blissify): same as Bass; avoids DEFAULT_GOAL redo.
+			echo "=> Building iso_img + otapackage for $device"
+			mka iso_img otapackage
 			local build_status=$?
 			if [ $build_status -ne 0 ]; then
 				return $build_status
