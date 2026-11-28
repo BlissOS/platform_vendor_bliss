@@ -28,3 +28,15 @@ include vendor/bliss-priv/keys/keys.mk
 else
 -include vendor/bliss-priv/keys/keys.mk
 endif
+
+# Optional per-build BlissUpdater URL (bliss.updater.uri). Placeholders:
+# {device} {variant} {type} {incr} {channel}. HTTPS required.
+# Unset = BlissUpdater uses its built-in downloads.blissroms.org default.
+ifneq ($(BLISS_OTA_CHANNEL),)
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+    ro.bliss.ota.channel=$(BLISS_OTA_CHANNEL)
+endif
+ifneq ($(BLISS_UPDATER_URI),)
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+    bliss.updater.uri=$(BLISS_UPDATER_URI)
+endif

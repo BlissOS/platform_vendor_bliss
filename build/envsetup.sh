@@ -31,39 +31,51 @@ function check_product()
     # hide successful answers, but allow the errors to show
 }
 
+# x86 Bliss OS codenames that auto-export BLISS_BUILDTYPE=OFFICIAL (when unset)
+# and build iso_img via blissify. Requires vendor/bliss-priv for the key gate.
+BLISS_X86_OFFICIAL_DEVICES="x86_64_tablet"
+
+function bliss_is_x86_official_device()
+{
+	local d="$1"
+	local x
+	for x in $BLISS_X86_OFFICIAL_DEVICES; do
+		[ "$d" = "$x" ] && return 0
+	done
+	return 1
+}
+
 function blissify()
 {
-	abt="$ANDROID_BUILD_TOP"
-	cd $abt
-	clean="n"
-	deviceclean="n"
-	export BLISS_BUILD_VARIANT=vanilla
+	local abt="${ANDROID_BUILD_TOP:-}"
+	if [ -z "$abt" ]; then
+		echo "ANDROID_BUILD_TOP unset. Source build/envsetup.sh first."
+		return 1
+	fi
+	cd "$abt" || return 1
+
+	local clean="n"
+	local deviceclean="n"
+	local build_ota=0
+	local show_help=0
+	TARGET_BUILD_VARIANT="${TARGET_BUILD_VARIANT:-userdebug}"
+	export BLISS_BUILD_VARIANT="${BLISS_BUILD_VARIANT:-vanilla}"
+	# Do not clear a caller-provided BLISS_UPDATER_URI / BLISS_OTA_CHANNEL.
+
 	while test $# -gt 0
 	do
 	  case $1 in
 
 	  # Normal option processing
 		-h | --help)
-		  echo "Usage: $0 options deviceCodename "
-		  echo "options: -h | --help: Shows this dialog"
-		  echo "         -c | --clean: Clean up before running the build"
-		  echo "         -d | --devclean: Clean up device tree before running the build"
-		  echo "         -v | --vanilla: Build with no added app store solution **default option** "
-		  echo "         -g | --gapps: Build with Google Play Services added"
-		  echo "         -f | --fossa: build with FOSS (arm64-v8a) app store solutions added"
-		  echo "         -F | --fossx: build with FOSS (x86_64) app store solutions added"
-                  echo "         -m | --microg: Build with MicroG added"
-		  echo ""
-		  echo "deviceCodename: "
-		  echo "your device codename, without the 'bliss_' in front"
-		  echo ""
+		  show_help=1
 		  ;;
 		-c | --clean)
-		  clean="y";
+		  clean="y"
 		  echo "Cleaning build and device tree selected."
 		  ;;
 		-d | --devclean)
-		  deviceclean="y";
+		  deviceclean="y"
 		  echo "Cleaning device tree selected."
 		  ;;
 		-v | --vanilla)
@@ -79,19 +91,19 @@ function blissify()
 		  export BLISS_BUILD_VARIANT=foss
 		  cd vendor/foss
 		  bash update.sh 2
-		  cd $abt
+		  cd "$abt"
 		  ;;
 		-F | --fossx)
 		  echo "Building with FOSS apps for x86_64 support"
 		  export BLISS_BUILD_VARIANT=foss
 		  cd vendor/foss
 		  bash update.sh 1
-		  cd $abt
+		  cd "$abt"
 		  ;;
-                -m | --microg)
-                  echo "Building with MicroG"
-                  export BLISS_BUILD_VARIANT=microg
-                  ;;
+		-m | --microg)
+		  echo "Building with MicroG"
+		  export BLISS_BUILD_VARIANT=microg
+		  ;;
 		-u | --userdebug)
 		  echo "Building userdebug variant"
 		  TARGET_BUILD_VARIANT=userdebug
@@ -104,26 +116,33 @@ function blissify()
 		  echo "Building eng variant"
 		  TARGET_BUILD_VARIANT=eng
 		  ;;
-		
-	  # ...
+		--ota)
+		  build_ota=1
+		  echo "OTA zip packaging enabled."
+		  ;;
+		--ota-uri=*)
+		  export BLISS_UPDATER_URI="${1#*=}"
+		  echo "=> BLISS_UPDATER_URI=${BLISS_UPDATER_URI}"
+		  ;;
+		--ota-channel=*)
+		  export BLISS_OTA_CHANNEL="${1#*=}"
+		  echo "=> BLISS_OTA_CHANNEL=${BLISS_OTA_CHANNEL}"
+		  ;;
 
 	  # Special cases
 		--)
 		  echo "Please use --help to verify correct usage"
-		  break
+		  return 1
 		  ;;
 		--*)
-		  # error unknown (long) option $1
-		  echo "Please use --help to verify correct usage"
-		  break
-		  ;; 
+		  echo "Unknown option: $1 (try --help)"
+		  return 1
+		  ;;
 		-?)
 		  echo "Please use --help to verify correct usage"
-		  # error unknown (short) option $1
-		  break
+		  return 1
 		  ;;
 
-	  # FUN STUFF HERE:
 	  # Split apart combined short options
 		-*)
 		  split=$1
@@ -138,45 +157,128 @@ function blissify()
 		  ;;
 	  esac
 
-	  # for testing purposes:
 	  shift
 	done
-	if [ "$1" == "" ]; then
-		echo "No device name specified. Please use --help to verify correct usage"
+
+	if [ "$show_help" -eq 1 ]; then
+		echo "Usage: blissify [options] deviceCodename"
+		echo "options:"
+		echo "  -h | --help       Show this dialog"
+		echo "  -c | --clean      Clean up before running the build"
+		echo "  -d | --devclean   Clean up device tree before running the build"
+		echo "  -v | --vanilla    No app store solution (default)"
+		echo "  -g | --gapps      Google Play Services"
+		echo "  -f | --fossa      FOSS apps (arm64-v8a)"
+		echo "  -F | --fossx      FOSS apps (x86_64)"
+		echo "  -m | --microg     MicroG"
+		echo "  -u | --userdebug  userdebug (default)"
+		echo "  -U | --user       user"
+		echo "  -e | --eng        eng"
+		echo "  --ota             Also build/package the Bliss OTA zip (x86: with iso_img)"
+		echo "  --ota-uri=URL     Set bliss.updater.uri for this build; with --ota also"
+		echo "                    write Updater JSON + ota-upload/ (HTTPS template)."
+		echo "                    Omit to keep BlissUpdater's default downloads URL."
+		echo "  --ota-channel=NAME  Set ro.bliss.ota.channel ({channel} in URI)"
+		echo ""
+		echo "deviceCodename: without the 'bliss_' prefix (e.g. x86_64_tablet)"
+		echo ""
+		echo "x86 allowlist (${BLISS_X86_OFFICIAL_DEVICES}):"
+		echo "  - auto-exports BLISS_BUILDTYPE=OFFICIAL when unset (needs vendor/bliss-priv)"
+		echo "  - builds iso_img and packages artifacts under images/"
+		echo "Phone/other targets: mka blissify (DEFAULT_GOAL + OTA zip) as before."
 		return 0
 	fi
 
-	# Breakfast extension	
-	if [ $TARGET_BUILD_VARIANT == "user" ];then
-		breakfast $* user
-	elif [ $TARGET_BUILD_VARIANT == "eng" ];then
-		breakfast $* eng
-	else
-    	breakfast $*
+	if [ -z "${1:-}" ]; then
+		echo "No device name specified. Please use --help to verify correct usage"
+		return 1
 	fi
-	
-	if [ $clean == "y" ];then
+
+	local device="$1"
+
+	# Allowlisted x86: OFFICIAL unless the caller already exported BLISS_BUILDTYPE.
+	if bliss_is_x86_official_device "$device"; then
+		if [ -z "${BLISS_BUILDTYPE:-}" ]; then
+			export BLISS_BUILDTYPE=OFFICIAL
+			echo "Allowlisted x86 device: BLISS_BUILDTYPE=OFFICIAL"
+		else
+			echo "Allowlisted x86 device: keeping BLISS_BUILDTYPE=${BLISS_BUILDTYPE}"
+		fi
+	fi
+
+	# Breakfast
+	if [ "$TARGET_BUILD_VARIANT" = "user" ]; then
+		breakfast "$@" user
+	elif [ "$TARGET_BUILD_VARIANT" = "eng" ]; then
+		breakfast "$@" eng
+	else
+		breakfast "$@"
+	fi
+	local breakfast_status=$?
+	if [ $breakfast_status -ne 0 ]; then
+		echo "No such item in brunch menu. Try 'breakfast' or verify your product is in AndroidProducts.mk"
+		return $breakfast_status
+	fi
+
+	if [ "$clean" = "y" ]; then
 		echo "Cleaning up a bit"
 		make clean && make clobber
 	fi
-	
-	if [ $deviceclean == "y" ];then
+
+	if [ "$deviceclean" = "y" ]; then
 		echo "Doing some device cleanup"
 		make deviceclean
 	fi
-	
-	if [ "$1" == "" ]; then
-		echo "No device name specified. Please use --help to verify correct usage"
+
+	local pkg_script="$abt/vendor/bliss/build/tools/package_bliss_x86_images.sh"
+
+	if bliss_is_x86_official_device "$device"; then
+		if [ "$build_ota" -eq 1 ]; then
+			echo "=> Building iso_img + blissify (OTA) for $device"
+			mka iso_img blissify
+			local build_status=$?
+			if [ $build_status -ne 0 ]; then
+				return $build_status
+			fi
+			bash "$pkg_script" --with-ota
+			return $?
+		else
+			echo "=> Building iso_img for $device"
+			mka iso_img
+			local build_status=$?
+			if [ $build_status -ne 0 ]; then
+				return $build_status
+			fi
+			bash "$pkg_script"
+			return $?
+		fi
+	fi
+
+	# Non-x86: existing blissify make target (droid + OTA zip).
+	if [ "$build_ota" -eq 1 ] && [ -n "${BLISS_UPDATER_URI:-}" ]; then
+		echo "=> Building blissify; will write Updater JSON after OTA zip"
+		mka blissify
+		local build_status=$?
+		if [ $build_status -ne 0 ]; then
+			return $build_status
+		fi
+		local product_out
+		product_out="$(get_build_var PRODUCT_OUT 2>/dev/null || true)"
+		local ota_zip=""
+		if [ -n "$product_out" ]; then
+			ota_zip="$(find "$product_out" -maxdepth 1 -type f -name 'Bliss-*.zip' ! -name '*.sha256' 2>/dev/null | head -n 1)"
+		fi
+		if [ -n "$ota_zip" ]; then
+			PRODUCT_OUT="$product_out" BLISS_UPDATER_URI="$BLISS_UPDATER_URI" \
+				BLISS_OTA_CHANNEL="${BLISS_OTA_CHANNEL:-}" \
+				bash "$abt/vendor/bliss/build/tools/generate_ota_updater_manifest.sh" \
+				"$ota_zip" "$(dirname "$ota_zip")"
+		fi
 		return 0
 	fi
-	
-    if [ $? -eq 0 ]; then
-        mka blissify
-    else
-        echo "No such item in brunch menu. Try 'breakfast' or verify your products is added to AndroidProducts.mk"
-        return 1
-    fi
-    return $?
+
+	mka blissify
+	return $?
 }
 
 function breakfast()
