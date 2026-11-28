@@ -12,6 +12,10 @@ Devices in `BLISS_X86_OFFICIAL_DEVICES` (currently `x86_64_tablet`):
 
 Override with an explicit export, e.g. `export BLISS_BUILDTYPE=UNOFFICIAL`, before calling blissify.
 
+## GApps vs vanilla (Bliss OS x86)
+
+Release ISOs are **vanilla**. Do not use `-g` for shipping builds. Distribute GApps as the recovery-flashable zip from [BlissOS/vendor_gapps](https://github.com/BlissOS/vendor_gapps/releases). `blissify -g` still inherits `vendor/gapps/x86_64` for local testing.
+
 ## OTA flags
 
 | Flag | Effect |

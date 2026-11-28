@@ -167,7 +167,7 @@ function blissify()
 		echo "  -c | --clean      Clean up before running the build"
 		echo "  -d | --devclean   Clean up device tree before running the build"
 		echo "  -v | --vanilla    No app store solution (default)"
-		echo "  -g | --gapps      Google Play Services"
+		echo "  -g | --gapps      Google Play Services (local/dev; Bliss OS releases stay vanilla)"
 		echo "  -f | --fossa      FOSS apps (arm64-v8a)"
 		echo "  -F | --fossx      FOSS apps (x86_64)"
 		echo "  -m | --microg     MicroG"
