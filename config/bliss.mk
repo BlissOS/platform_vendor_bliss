@@ -31,7 +31,9 @@ endif
 
 # Optional per-build BlissUpdater URL (bliss.updater.uri). Placeholders:
 # {device} {variant} {type} {incr} {channel}. HTTPS required.
+# Comma-separated list = try each URL (e.g. blissos-x86 then blissos-dev).
 # Unset = BlissUpdater uses its built-in downloads.blissroms.org default.
+# x86 blissify --ota defaults URI + channel via envsetup.sh.
 ifneq ($(BLISS_OTA_CHANNEL),)
 PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     ro.bliss.ota.channel=$(BLISS_OTA_CHANNEL)

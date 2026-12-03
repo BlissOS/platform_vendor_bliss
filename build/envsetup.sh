@@ -61,6 +61,11 @@ function blissify()
 	TARGET_BUILD_VARIANT="${TARGET_BUILD_VARIANT:-userdebug}"
 	export BLISS_BUILD_VARIANT="${BLISS_BUILD_VARIANT:-vanilla}"
 	# Do not clear a caller-provided BLISS_UPDATER_URI / BLISS_OTA_CHANNEL.
+	# Default Bliss OS x86 OTA check URLs (comma-separated; Updater tries each).
+	# Path matches vendor/bliss-tools upload_images_sf.sh ota-upload layout.
+	local bliss_sf_ota_release="${BLISS_SF_OTA_URI_RELEASE:-https://sourceforge.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download}"
+	local bliss_sf_ota_dev="${BLISS_SF_OTA_URI_DEV:-https://sourceforge.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download}"
+	local bliss_sf_ota_default="${bliss_sf_ota_release},${bliss_sf_ota_dev}"
 
 	while test $# -gt 0
 	do
@@ -124,9 +129,9 @@ function blissify()
 		  export BLISS_UPDATER_URI="${1#*=}"
 		  echo "=> BLISS_UPDATER_URI=${BLISS_UPDATER_URI}"
 		  ;;
-		--ota-channel=*)
+		--ota-channel=*|--codename=*)
 		  export BLISS_OTA_CHANNEL="${1#*=}"
-		  echo "=> BLISS_OTA_CHANNEL=${BLISS_OTA_CHANNEL}"
+		  echo "=> BLISS_OTA_CHANNEL=${BLISS_OTA_CHANNEL} (filename + {channel})"
 		  ;;
 
 	  # Special cases
@@ -174,13 +179,21 @@ function blissify()
 		echo "  -u | --userdebug  userdebug (default)"
 		echo "  -U | --user       user"
 		echo "  -e | --eng        eng"
-		echo "  --ota             Also build/package the Bliss OTA zip (x86: with iso_img)"
-		echo "  --ota-uri=URL     Set bliss.updater.uri for this build; with --ota also"
-		echo "                    write Updater JSON + ota-upload/ (HTTPS template)."
-		echo "                    Omit to keep BlissUpdater's default downloads URL."
-		echo "  --ota-channel=NAME  Set ro.bliss.ota.channel ({channel} in URI)"
+		echo "  --ota             Also build/package the Bliss OTA zip (x86: with iso_img)."
+		echo "                    Defaults bliss.updater.uri to blissos-x86 + blissos-dev SF"
+		echo "                    check URLs when --ota-uri is omitted."
+		echo "  --ota-uri=URL     Override bliss.updater.uri (comma-separated HTTPS templates)."
+		echo "                    With --ota also write Updater JSON + ota-upload/."
+		echo "  --codename=NAME   OTA channel id (alias: --ota-channel). Sets"
+		echo "                    ro.bliss.ota.channel, {channel} in URI, and adds the"
+		echo "                    token to the ISO/zip filename (e.g. DesktopAlpha)."
+		echo "  --ota-channel=NAME  Same as --codename"
 		echo ""
 		echo "deviceCodename: without the 'bliss_' prefix (e.g. x86_64_tablet)"
+		echo "  Alias: x86_iso → x86_64_tablet"
+		echo ""
+		echo "Example:"
+		echo "  blissify --ota --codename=DesktopAlpha x86_64_tablet"
 		echo ""
 		echo "x86 allowlist (${BLISS_X86_OFFICIAL_DEVICES}):"
 		echo "  - auto-exports BLISS_BUILDTYPE=OFFICIAL when unset (needs vendor/bliss-priv)"
@@ -195,6 +208,24 @@ function blissify()
 	fi
 
 	local device="$1"
+	# Convenience alias used in docs / muscle memory
+	if [ "$device" = "x86_iso" ]; then
+		device="x86_64_tablet"
+		echo "=> device alias x86_iso → x86_64_tablet"
+		set -- "$device" "${@:2}"
+	fi
+
+	# x86 OTA: default dual SourceForge check URLs unless the caller set --ota-uri.
+	if [ "$build_ota" -eq 1 ] && bliss_is_x86_official_device "$device"; then
+		if [ -z "${BLISS_UPDATER_URI:-}" ]; then
+			export BLISS_UPDATER_URI="$bliss_sf_ota_default"
+			echo "=> BLISS_UPDATER_URI=${BLISS_UPDATER_URI}"
+		fi
+		if [ -z "${BLISS_OTA_CHANNEL:-}" ]; then
+			export BLISS_OTA_CHANNEL=stable
+			echo "=> BLISS_OTA_CHANNEL=stable (default; pass --codename=… to override)"
+		fi
+	fi
 
 	# Allowlisted x86: OFFICIAL unless the caller already exported BLISS_BUILDTYPE.
 	if bliss_is_x86_official_device "$device"; then

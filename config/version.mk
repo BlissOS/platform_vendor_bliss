@@ -1,9 +1,11 @@
 # Bliss ROM Version Configuration
 #
 # External variables (set by build system or manually):
-#   BLISS_BUILD        - Device codename
-#   BLISS_BUILDTYPE    - Build type (OFFICIAL, COMMUNITY, etc.) - defaults to UNOFFICIAL
+#   BLISS_BUILD         - Device codename
+#   BLISS_BUILDTYPE     - Build type (OFFICIAL, COMMUNITY, etc.) - defaults to UNOFFICIAL
 #   BLISS_BUILD_VARIANT - Build variant (vanilla, gapps, etc.) - defaults to vanilla
+#   BLISS_OTA_CHANNEL   - Optional OTA channel / build codename (e.g. DesktopAlpha);
+#                         inserted into ISO/zip names and ro.bliss.ota.channel
 
 BLISS_VERSION_MAJOR := 20
 BLISS_VERSION_MINOR := 2
@@ -23,8 +25,17 @@ TARGET_PRODUCT_SHORT := $(subst bliss_,,$(BLISS_BUILDTYPE))
 
 VERSION := $(BLISS_VERSION_MAJOR).$(BLISS_VERSION_MINOR)
 
+# Optional channel token for filename (from blissify --codename / --ota-channel).
+BLISS_OTA_CHANNEL_SAFE := $(strip $(BLISS_OTA_CHANNEL))
+ifeq ($(BLISS_OTA_CHANNEL_SAFE),)
+BLISS_BUILD_CHANNEL_SUFFIX :=
+else
+BLISS_BUILD_CHANNEL_SUFFIX := -$(BLISS_OTA_CHANNEL_SAFE)
+endif
+
 # Set BLISS build zip name
-BLISS_BUILD_ZIP := Bliss-v$(VERSION)-$(BLISS_BUILD)-$(BLISS_BUILDTYPE)-$(BLISS_BUILD_VARIANT)-$(shell date +%Y%m%d)
+# e.g. Bliss-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha-20261203
+BLISS_BUILD_ZIP := Bliss-v$(VERSION)-$(BLISS_BUILD)-$(BLISS_BUILDTYPE)-$(BLISS_BUILD_VARIANT)$(BLISS_BUILD_CHANNEL_SUFFIX)-$(shell date +%Y%m%d)
 
 BLISS_DEVICE := $(BLISS_BUILD)
 BLISS_VERSION := $(VERSION)

@@ -20,13 +20,28 @@ Release ISOs are **vanilla**. Do not use `-g` for shipping builds. Distribute GA
 
 | Flag | Effect |
 |------|--------|
-| `--ota` | Also produce the OTA zip (x86: `iso_img` + `otapackage`; phones: `mka blissify`) |
-| `--ota-uri=URL` | Set `bliss.updater.uri` for the build; with `--ota` also write JSON + `ota-upload/` |
-| `--ota-channel=NAME` | Set `ro.bliss.ota.channel` for `{channel}` in the URI template |
+| `--ota` | Also produce the OTA zip (x86: `iso_img` + `otapackage`; phones: `mka blissify`). Defaults `bliss.updater.uri` to dual SourceForge check URLs when `--ota-uri` is omitted. |
+| `--ota-uri=URL` | Override `bliss.updater.uri` (comma-separated HTTPS templates OK); with `--ota` also write JSON + `ota-upload/` |
+| `--codename=NAME` | OTA channel (alias: `--ota-channel`). Sets `ro.bliss.ota.channel`, `{channel}` in the URI, and inserts the token into the ISO/zip filename |
+| `--ota-channel=NAME` | Same as `--codename` |
 
-When `--ota-uri` is omitted, BlissUpdater uses its default:
+Example:
 
-`https://downloads.blissroms.org/api/v1/updater/blissroms/{device}/{variant}/`
+```bash
+blissify --ota --codename=DesktopAlpha x86_64_tablet
+# alias: blissify --ota --codename=DesktopAlpha x86_iso
+```
+
+Filename becomes e.g. `BlissOS-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha-20261203`.
+
+Default x86 check URLs (tried in order by BlissUpdater):
+
+```text
+https://sourceforge.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download
+https://sourceforge.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download
+```
+
+Upload with `vendor/bliss-tools/upload_images_sf.sh` (dev) or `--release` (blissos-x86). Missing catalogs are logged and skipped; Updater fails gracefully with an empty list.
 
 Helpers:
 
