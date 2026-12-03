@@ -66,11 +66,16 @@ if [ "$WITH_OTA" -eq 1 ]; then
         )
         echo "=> OTA named like ISO: $OTA_DST"
         if [ -z "${BLISS_UPDATER_URI:-}" ]; then
-            # Match blissify --ota defaults when packaging is invoked alone.
-            BLISS_UPDATER_URI="https://sourceforge.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download,https://sourceforge.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download"
+            # Match blissify --ota defaults (≤91-byte props; uri + uri2).
+            # Avoid ${VAR:-...{brace}...}: bash truncates :- defaults at the first '}'.
+            BLISS_UPDATER_URI='https://sf.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download'
+            if [ -z "${BLISS_UPDATER_URI_2:-}" ]; then
+                BLISS_UPDATER_URI_2='https://sf.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download'
+            fi
             echo "=> BLISS_UPDATER_URI defaulted for packaging"
         fi
         PRODUCT_OUT="$PRODUCT_OUT" BLISS_UPDATER_URI="$BLISS_UPDATER_URI" \
+            BLISS_UPDATER_URI_2="${BLISS_UPDATER_URI_2:-}" \
             BLISS_OTA_CHANNEL="${BLISS_OTA_CHANNEL:-stable}" \
             bash "$SCRIPT_DIR/generate_ota_updater_manifest.sh" "$OTA_DST" "$ISO_DIR" || \
             echo "[WARN] Updater JSON generation failed — OTA zip is still valid"

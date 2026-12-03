@@ -61,11 +61,28 @@ function blissify()
 	TARGET_BUILD_VARIANT="${TARGET_BUILD_VARIANT:-userdebug}"
 	export BLISS_BUILD_VARIANT="${BLISS_BUILD_VARIANT:-vanilla}"
 	# Do not clear a caller-provided BLISS_UPDATER_URI / BLISS_OTA_CHANNEL.
-	# Default Bliss OS x86 OTA check URLs (comma-separated; Updater tries each).
+	# Default Bliss OS x86 OTA check URLs. Prop values max out at 91 bytes, so
+	# dual SF hosts use uri + uri2 (sf.net short host) instead of a comma-join.
 	# Path matches vendor/bliss-tools upload_images_sf.sh ota-upload layout.
-	local bliss_sf_ota_release="${BLISS_SF_OTA_URI_RELEASE:-https://sourceforge.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download}"
-	local bliss_sf_ota_dev="${BLISS_SF_OTA_URI_DEV:-https://sourceforge.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download}"
-	local bliss_sf_ota_default="${bliss_sf_ota_release},${bliss_sf_ota_dev}"
+	# Do NOT use ${VAR:-https://.../{channel}/...}: bash closes :- defaults at the
+	# first '}', mangling placeholders into {channel/{device}/...
+	local bliss_sf_ota_release="$BLISS_SF_OTA_URI_RELEASE"
+	local bliss_sf_ota_dev="$BLISS_SF_OTA_URI_DEV"
+	if [ -z "$bliss_sf_ota_release" ]; then
+		bliss_sf_ota_release='https://sf.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download'
+	fi
+	if [ -z "$bliss_sf_ota_dev" ]; then
+		bliss_sf_ota_dev='https://sf.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download'
+	fi
+	bliss_check_updater_uri_len() {
+		local name="$1" val="$2"
+		local n=${#val}
+		if [ "$n" -gt 91 ]; then
+			echo "ERROR: $name is $n bytes (Android prop max 91): $val" >&2
+			return 1
+		fi
+		return 0
+	}
 
 	while test $# -gt 0
 	do
@@ -180,9 +197,10 @@ function blissify()
 		echo "  -U | --user       user"
 		echo "  -e | --eng        eng"
 		echo "  --ota             Also build/package the Bliss OTA zip (x86: with iso_img)."
-		echo "                    Defaults bliss.updater.uri to blissos-x86 + blissos-dev SF"
-		echo "                    check URLs when --ota-uri is omitted."
-		echo "  --ota-uri=URL     Override bliss.updater.uri (comma-separated HTTPS templates)."
+		echo "                    Defaults bliss.updater.uri / uri2 to blissos-x86 + blissos-dev"
+		echo "                    SF check URLs (sf.net, ≤91 bytes each) when --ota-uri is omitted."
+		echo "  --ota-uri=URL     Override bliss.updater.uri (≤91 bytes; optional uri2 via"
+		echo "                    BLISS_UPDATER_URI_2). Comma-join only if the whole value fits."
 		echo "                    With --ota also write Updater JSON + ota-upload/."
 		echo "  --codename=NAME   OTA channel id (alias: --ota-channel). Sets"
 		echo "                    ro.bliss.ota.channel, {channel} in URI, and adds the"
@@ -215,11 +233,36 @@ function blissify()
 		set -- "$device" "${@:2}"
 	fi
 
-	# x86 OTA: default dual SourceForge check URLs unless the caller set --ota-uri.
+	# x86 OTA: default dual SourceForge check URLs (uri + uri2, each ≤91 bytes).
+	# Replace stale shell exports left over from the pre-split comma-joined default
+	# so a re-blissify without unset still clears the gen_build_prop failure.
 	if [ "$build_ota" -eq 1 ] && bliss_is_x86_official_device "$device"; then
+		local _uri_stale=0
 		if [ -z "${BLISS_UPDATER_URI:-}" ]; then
-			export BLISS_UPDATER_URI="$bliss_sf_ota_default"
+			_uri_stale=1
+		elif [ "${#BLISS_UPDATER_URI}" -gt 91 ]; then
+			_uri_stale=1
+			echo "=> BLISS_UPDATER_URI is ${#BLISS_UPDATER_URI} bytes (>91); replacing with sf.net defaults"
+		elif [[ "$BLISS_UPDATER_URI" == *","* ]]; then
+			_uri_stale=1
+			echo "=> BLISS_UPDATER_URI is comma-joined; splitting to uri + uri2 (prop max 91)"
+		fi
+		if [ "$_uri_stale" -eq 1 ]; then
+			export BLISS_UPDATER_URI="$bliss_sf_ota_release"
+			export BLISS_UPDATER_URI_2="${BLISS_UPDATER_URI_2:-$bliss_sf_ota_dev}"
+			# Drop a stale oversized uri2 left from an old dual join in uri alone.
+			if [ -n "${BLISS_UPDATER_URI_2:-}" ] && [ "${#BLISS_UPDATER_URI_2}" -gt 91 ]; then
+				export BLISS_UPDATER_URI_2="$bliss_sf_ota_dev"
+			fi
 			echo "=> BLISS_UPDATER_URI=${BLISS_UPDATER_URI}"
+			echo "=> BLISS_UPDATER_URI_2=${BLISS_UPDATER_URI_2}"
+		elif [ -z "${BLISS_UPDATER_URI_2:-}" ]; then
+			export BLISS_UPDATER_URI_2="$bliss_sf_ota_dev"
+			echo "=> BLISS_UPDATER_URI_2=${BLISS_UPDATER_URI_2}"
+		fi
+		bliss_check_updater_uri_len BLISS_UPDATER_URI "${BLISS_UPDATER_URI:-}" || return 1
+		if [ -n "${BLISS_UPDATER_URI_2:-}" ]; then
+			bliss_check_updater_uri_len BLISS_UPDATER_URI_2 "$BLISS_UPDATER_URI_2" || return 1
 		fi
 		if [ -z "${BLISS_OTA_CHANNEL:-}" ]; then
 			export BLISS_OTA_CHANNEL=stable

@@ -20,8 +20,8 @@ Release ISOs are **vanilla**. Do not use `-g` for shipping builds. Distribute GA
 
 | Flag | Effect |
 |------|--------|
-| `--ota` | Also produce the OTA zip (x86: `iso_img` + `otapackage`; phones: `mka blissify`). Defaults `bliss.updater.uri` to dual SourceForge check URLs when `--ota-uri` is omitted. |
-| `--ota-uri=URL` | Override `bliss.updater.uri` (comma-separated HTTPS templates OK); with `--ota` also write JSON + `ota-upload/` |
+| `--ota` | Also produce the OTA zip (x86: `iso_img` + `otapackage`; phones: `mka blissify`). Defaults `bliss.updater.uri` + `bliss.updater.uri2` to blissos-x86 / blissos-dev SF check URLs (`sf.net`, ≤91 bytes each) when `--ota-uri` is omitted. |
+| `--ota-uri=URL` | Override `bliss.updater.uri` (≤91 bytes; set `BLISS_UPDATER_URI_2` for a second host); with `--ota` also write JSON + `ota-upload/` |
 | `--codename=NAME` | OTA channel (alias: `--ota-channel`). Sets `ro.bliss.ota.channel`, `{channel}` in the URI, and inserts the token into the ISO/zip filename |
 | `--ota-channel=NAME` | Same as `--codename` |
 
