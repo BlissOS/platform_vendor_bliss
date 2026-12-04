@@ -33,15 +33,17 @@ else
 BLISS_BUILD_CHANNEL_SUFFIX := -$(BLISS_OTA_CHANNEL_SAFE)
 endif
 
-# Set BLISS build zip name
-# e.g. Bliss-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha-20261203
-BLISS_BUILD_ZIP := Bliss-v$(VERSION)-$(BLISS_BUILD)-$(BLISS_BUILDTYPE)-$(BLISS_BUILD_VARIANT)$(BLISS_BUILD_CHANNEL_SUFFIX)-$(shell date +%Y%m%d)
+# Date+hour so multiple builds the same day do not collide (ISO/zip/images/).
+# e.g. Bliss-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha-2026120415
+BLISS_BUILD_TIMESTAMP := $(shell date +%Y%m%d%H)
+
+# Set BLISS build zip name (aaropa rewrites Bliss- → BlissOS- for the ISO)
+BLISS_BUILD_ZIP := Bliss-v$(VERSION)-$(BLISS_BUILD)-$(BLISS_BUILDTYPE)-$(BLISS_BUILD_VARIANT)$(BLISS_BUILD_CHANNEL_SUFFIX)-$(BLISS_BUILD_TIMESTAMP)
 
 BLISS_DEVICE := $(BLISS_BUILD)
 BLISS_VERSION := $(VERSION)
 BLISS_DISPLAY_BUILDTYPE := $(BLISS_BUILDTYPE)
-BLISS_FINGERPRINT := Bliss/$(VERSION)/$(TARGET_PRODUCT_SHORT)/$(shell date +%Y%m%d)
-BLISS_BUILD_TIMESTAMP := $(shell date +%Y%m%d)
+BLISS_FINGERPRINT := Bliss/$(VERSION)/$(TARGET_PRODUCT_SHORT)/$(BLISS_BUILD_TIMESTAMP)
 BLISS_BUILD_VERSION := $(BLISS_BUILD_ZIP)
 
 # Build fingerprint

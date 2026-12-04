@@ -32,7 +32,7 @@ blissify --ota --codename=DesktopAlpha x86_64_tablet
 # alias: blissify --ota --codename=DesktopAlpha x86_iso
 ```
 
-Filename becomes e.g. `BlissOS-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha-20261203`.
+Filename becomes e.g. `BlissOS-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha-2026120415` (date + hour so same-day builds do not collide).
 
 Default x86 check URLs (tried in order by BlissUpdater):
 
