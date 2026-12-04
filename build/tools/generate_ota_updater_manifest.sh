@@ -2,7 +2,8 @@
 # Generate BlissUpdater JSON beside an OTA zip.
 # Usage (AOSP root, after lunch):
 #   vendor/bliss/build/tools/generate_ota_updater_manifest.sh <ota.zip> [out-dir]
-# Env: BLISS_UPDATER_URI (required), BLISS_OTA_CHANNEL, PRODUCT_OUT (optional)
+# Env: BLISS_UPDATER_URI (required), BLISS_UPDATER_URI_2 (optional second host),
+#      BLISS_OTA_CHANNEL, PRODUCT_OUT (optional)
 
 set -euo pipefail
 
@@ -36,9 +37,15 @@ gv() {
     printf '%s' "$v"
 }
 
+# BlissUpdater tries uri then uri2; write ota-upload trees for every host.
+URI_COMBINED="$BLISS_UPDATER_URI"
+if [ -n "${BLISS_UPDATER_URI_2:-}" ] && [[ "$URI_COMBINED" != *"$BLISS_UPDATER_URI_2"* ]]; then
+    URI_COMBINED="${URI_COMBINED},${BLISS_UPDATER_URI_2}"
+fi
+
 ARGS=(
     --zip "$ZIP"
-    --uri "$BLISS_UPDATER_URI"
+    --uri "$URI_COMBINED"
     --out-dir "$OUT_DIR"
 )
 

@@ -68,9 +68,9 @@ if [ "$WITH_OTA" -eq 1 ]; then
         if [ -z "${BLISS_UPDATER_URI:-}" ]; then
             # Match blissify --ota defaults (≤91-byte props; uri + uri2).
             # Avoid ${VAR:-...{brace}...}: bash truncates :- defaults at the first '}'.
-            BLISS_UPDATER_URI='https://sf.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download'
+            BLISS_UPDATER_URI='https://downloads.sf.net/project/blissos-x86/OTA/{channel}/{device}/{variant}/builds'
             if [ -z "${BLISS_UPDATER_URI_2:-}" ]; then
-                BLISS_UPDATER_URI_2='https://sf.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download'
+                BLISS_UPDATER_URI_2='https://downloads.sf.net/project/blissos-dev/OTA/{channel}/{device}/{variant}/builds'
             fi
             echo "=> BLISS_UPDATER_URI defaulted for packaging"
         fi

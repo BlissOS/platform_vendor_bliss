@@ -95,9 +95,25 @@ def resolve_uri(
     )
 
 
+def sf_host(netloc: str) -> str:
+    return netloc.lower().split(":")[0]
+
+
 def is_sourceforge(netloc: str) -> bool:
-    host = netloc.lower()
-    return host == "sourceforge.net" or host.endswith(".sourceforge.net")
+    # Bliss props use short sf.net hosts (≤91 bytes); FRS/public URLs use sourceforge.net.
+    host = sf_host(netloc)
+    return (
+        host == "sourceforge.net"
+        or host.endswith(".sourceforge.net")
+        or host == "sf.net"
+        or host.endswith(".sf.net")
+    )
+
+
+def is_sf_cdn(netloc: str) -> bool:
+    """downloads.sf.net / downloads.sourceforge.net serve files directly (no /download)."""
+    host = sf_host(netloc)
+    return host.startswith("downloads.") and is_sourceforge(netloc)
 
 
 def strip_download_suffix(path: str) -> str:
@@ -110,9 +126,9 @@ def strip_download_suffix(path: str) -> str:
 
 
 def ensure_sf_download(url: str) -> str:
-    """SourceForge project file URLs need a trailing /download for direct GET."""
+    """Web /files/… URLs need trailing /download; CDN hosts do not."""
     parsed = urlparse(url)
-    if not is_sourceforge(parsed.netloc):
+    if not is_sourceforge(parsed.netloc) or is_sf_cdn(parsed.netloc):
         return url
     path = parsed.path.rstrip("/")
     if path.endswith("/download"):
@@ -137,12 +153,17 @@ def sf_project_and_frs_rel(resolved_check_uri: str) -> tuple[str | None, str]:
 
     https://sourceforge.net/projects/blissos-dev/files/OTA/…/builds/download
       → ("blissos-dev", "OTA/…/builds")
+    https://downloads.sf.net/project/blissos-dev/OTA/…/builds
+      → ("blissos-dev", "OTA/…/builds")
     Non-SF → (None, path.lstrip('/'))
     """
     parsed = urlparse(resolved_check_uri)
     path = strip_download_suffix(parsed.path.rstrip("/")).lstrip("/")
     if is_sourceforge(parsed.netloc):
         m = re.match(r"^projects/([^/]+)/files/(.*)$", path)
+        if m:
+            return m.group(1), m.group(2)
+        m = re.match(r"^project/([^/]+)/(.*)$", path)
         if m:
             return m.group(1), m.group(2)
     return None, path or "builds"

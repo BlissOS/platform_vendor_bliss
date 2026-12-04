@@ -69,10 +69,11 @@ function blissify()
 	local bliss_sf_ota_release="$BLISS_SF_OTA_URI_RELEASE"
 	local bliss_sf_ota_dev="$BLISS_SF_OTA_URI_DEV"
 	if [ -z "$bliss_sf_ota_release" ]; then
-		bliss_sf_ota_release='https://sf.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download'
+		# CDN form (≤91-byte props, no /files/…/download redirect lag).
+		bliss_sf_ota_release='https://downloads.sf.net/project/blissos-x86/OTA/{channel}/{device}/{variant}/builds'
 	fi
 	if [ -z "$bliss_sf_ota_dev" ]; then
-		bliss_sf_ota_dev='https://sf.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download'
+		bliss_sf_ota_dev='https://downloads.sf.net/project/blissos-dev/OTA/{channel}/{device}/{variant}/builds'
 	fi
 	bliss_check_updater_uri_len() {
 		local name="$1" val="$2"
@@ -345,6 +346,7 @@ function blissify()
 		fi
 		if [ -n "$ota_zip" ]; then
 			PRODUCT_OUT="$product_out" BLISS_UPDATER_URI="$BLISS_UPDATER_URI" \
+				BLISS_UPDATER_URI_2="${BLISS_UPDATER_URI_2:-}" \
 				BLISS_OTA_CHANNEL="${BLISS_OTA_CHANNEL:-}" \
 				bash "$abt/vendor/bliss/build/tools/generate_ota_updater_manifest.sh" \
 				"$ota_zip" "$(dirname "$ota_zip")"

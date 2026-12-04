@@ -37,8 +37,8 @@ Filename becomes e.g. `BlissOS-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha
 Default x86 check URLs (tried in order by BlissUpdater):
 
 ```text
-https://sourceforge.net/projects/blissos-x86/files/OTA/{channel}/{device}/{variant}/builds/download
-https://sourceforge.net/projects/blissos-dev/files/OTA/{channel}/{device}/{variant}/builds/download
+https://downloads.sf.net/project/blissos-x86/OTA/{channel}/{device}/{variant}/builds
+https://downloads.sf.net/project/blissos-dev/OTA/{channel}/{device}/{variant}/builds
 ```
 
 Upload with `vendor/bliss-tools/upload_images_sf.sh` (dev) or `--release` (blissos-x86). Missing catalogs are logged and skipped; Updater fails gracefully with an empty list.
