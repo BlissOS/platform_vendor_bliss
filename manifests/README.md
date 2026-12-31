@@ -38,11 +38,14 @@ when the checkout is dirty, `NEEDS_FORK` when BlissOS does not yet have
 the repo, and `NEEDS_PUSH` when commits still need to be published.
 The summary repeats those three lists.
 
-BlissOS, BlissOS-private, and android-generic remotes are writable.
-android-generic pushes use the Bliss OS branch names `xylobium-x86` or
-`xylobium-x86-celadon`, not upstream `main`/`celadon`. BlissRoms,
-Waydroid, Celadon, bass-core/`los-tv-x86`, Bliss-Bass, and other
-upstream GitHub orgs are fetch-only and should be forked into BlissOS.
+Writable publish orgs live in `manifests/publish-policy.json`.
+The default list is BlissOS, BlissOS-private, android-generic, and
+Ananda-Aropa. android-generic and Ananda-Aropa pushes use the Bliss OS
+branch names `xylobium-x86` or `xylobium-x86-celadon`, not upstream
+`main`/`celadon`. BlissRoms, Waydroid, Celadon, bass-core/`los-tv-x86`,
+Bliss-Bass, and other upstream GitHub orgs are fetch-only and should
+be forked into BlissOS. Override the policy file with
+`BLISS_PUBLISH_POLICY`.
 Those checkouts are reported as `NEEDS_RETARGET`, and as `NEEDS_FORK`
 or `NEEDS_BRANCH` when BlissOS does not yet have the repo or an
 `xylobium-x86` branch. Push prefers an existing

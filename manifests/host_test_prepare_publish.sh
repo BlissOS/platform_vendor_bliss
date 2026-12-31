@@ -264,6 +264,63 @@ else
     fi
 fi
 
+# Ananda-Aropa is a writable publish org, so aaropa stays on that remote.
+export VENDOR_DIR
+python3 - <<'PY' >"$WORK/policy.log" 2>&1
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(os.environ["VENDOR_DIR"]) / "manifests"))
+import workspace_revs as w
+
+assert w.is_writable_org("Ananda-Aropa"), w.WRITABLE_GITHUB_ORGS
+assert not w.is_readonly_remote(
+    "ghub", "https://github.com/Ananda-Aropa/bootable_aaropa"
+)
+assert w.is_readonly_remote("BlissRoms", "ssh://git@github.com/BlissRoms/platform_demo")
+print("default policy allows Ananda-Aropa and refuses BlissRoms")
+PY
+if [ $? -eq 0 ] && grep -q 'default policy allows Ananda-Aropa' "$WORK/policy.log"; then
+    pass "publish-policy.json treats Ananda-Aropa as writable"
+else
+    fail "default publish policy did not allow Ananda-Aropa"
+    cat "$WORK/policy.log"
+fi
+
+# An overridden policy that omits Ananda-Aropa should fork that org instead.
+python3 - <<'PY' >"$WORK/policy-override.json"
+import json
+import os
+from pathlib import Path
+src = Path(os.environ["VENDOR_DIR"]) / "manifests" / "publish-policy.json"
+data = json.loads(src.read_text())
+data["writable_github_orgs"] = [
+    org for org in data["writable_github_orgs"] if org.lower() != "ananda-aropa"
+]
+print(json.dumps(data))
+PY
+BLISS_PUBLISH_POLICY="$WORK/policy-override.json" python3 - <<'PY' >"$WORK/policy-override.log" 2>&1
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(os.environ["VENDOR_DIR"]) / "manifests"))
+import workspace_revs as w
+
+assert not w.is_writable_org("Ananda-Aropa")
+assert w.is_readonly_remote(
+    "ghub", "https://github.com/Ananda-Aropa/bootable_aaropa"
+)
+print("override policy treats Ananda-Aropa as fetch-only")
+PY
+if [ $? -eq 0 ] && grep -q 'override policy treats Ananda-Aropa as fetch-only' "$WORK/policy-override.log"; then
+    pass "BLISS_PUBLISH_POLICY can drop an org from the writable list"
+else
+    fail "publish policy override did not make Ananda-Aropa readonly"
+    cat "$WORK/policy-override.log"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
     echo "$FAIL fixture assertion(s) failed"
     exit 1

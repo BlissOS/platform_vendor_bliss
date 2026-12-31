@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import os
 import re
 import subprocess
@@ -46,28 +47,65 @@ BLISSOS_ORG = "BlissOS"
 BLISSOS_BRANCH = "xylobium-x86"
 BLISS_BASS_ORG = "Bliss-Bass"
 BLISS_BASS_BRANCH = "lineage-24.0"
-READONLY_REMOTE_NAMES = {"BlissRoms", "BlissRoms-GitLab", "BlissRoms-Devices", "bass-core", "los-tv-x86"}
-WRITABLE_GITHUB_ORGS = {"blissos", "blissos-private", "android-generic"}
 ANDROID_GENERIC_ORG = "android-generic"
 ANDROID_GENERIC_BRANCH = "xylobium-x86"
-READONLY_URL_MARKERS = (
-    "github.com/blissroms/",
-    "github.com:blissroms/",
-    "github.com/projectceladon/",
-    "github.com:projectceladon/",
-    "github.com/waydroid/",
-    "github.com:waydroid/",
-    "github.com/los-tv-x86/",
-    "github.com:los-tv-x86/",
-    "gitlab.com/blisslabs/blissroms",
-)
+ANANDA_AROPA_ORG = "ananda-aropa"
+PUBLISH_POLICY_NAME = "publish-policy.json"
+WRITABLE_GITHUB_ORGS: set[str] = set()
+READONLY_REMOTE_NAMES: set[str] = set()
+READONLY_URL_MARKERS: tuple[str, ...] = ()
 _GH_EXISTS: dict[str, bool] = {}
 _GH_BRANCH: dict[str, bool] = {}
+
+
+def publish_policy_path() -> Path:
+    override = os.environ.get("BLISS_PUBLISH_POLICY", "").strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent / PUBLISH_POLICY_NAME
+
+
+def load_publish_policy(path: Path | None = None) -> dict[str, Any]:
+    """Load writable orgs and fetch-only remotes from publish-policy.json."""
+    policy_file = path or publish_policy_path()
+    if not policy_file.is_file():
+        die(f"missing publish policy {policy_file}")
+    try:
+        data = json.loads(policy_file.read_text())
+    except json.JSONDecodeError as exc:
+        die(f"invalid publish policy {policy_file}: {exc}")
+    if not isinstance(data, dict):
+        die(f"publish policy {policy_file} must be a JSON object")
+    orgs = {str(item).strip().lower() for item in (data.get("writable_github_orgs") or []) if str(item).strip()}
+    if not orgs:
+        die(f"publish policy {policy_file} has no writable_github_orgs")
+    names = {str(item).strip() for item in (data.get("readonly_remote_names") or []) if str(item).strip()}
+    markers = tuple(
+        str(item).strip().lower() for item in (data.get("readonly_url_markers") or []) if str(item).strip()
+    )
+    return {
+        "path": policy_file,
+        "writable_github_orgs": orgs,
+        "readonly_remote_names": names,
+        "readonly_url_markers": markers,
+    }
+
+
+def apply_publish_policy(path: Path | None = None) -> dict[str, Any]:
+    global WRITABLE_GITHUB_ORGS, READONLY_REMOTE_NAMES, READONLY_URL_MARKERS
+    policy = load_publish_policy(path)
+    WRITABLE_GITHUB_ORGS = set(policy["writable_github_orgs"])
+    READONLY_REMOTE_NAMES = set(policy["readonly_remote_names"])
+    READONLY_URL_MARKERS = tuple(policy["readonly_url_markers"])
+    return policy
 
 
 def die(msg: str, code: int = 1) -> None:
     print(f"ERROR: {msg}", file=sys.stderr)
     raise SystemExit(code)
+
+
+apply_publish_policy()
 
 
 def run(cmd: list[str], cwd: Path | None = None) -> tuple[int, str, str]:
@@ -543,11 +581,11 @@ def is_writable_org(owner: str) -> bool:
 def is_readonly_remote(name: str = "", url: str = "") -> bool:
     """True when this remote must not receive Bliss OS pushes.
 
-    Writable publish targets are BlissOS, BlissOS-private, and
-    android-generic GitHub remotes. bass-core / los-tv-x86 remotes are
-    forked into BlissOS rather than pushed upstream.
-    Local fixture remotes with no GitHub owner stay writable unless the
-    remote name itself is a known fetch-only remote such as BlissRoms.
+    Writable GitHub orgs come from publish-policy.json. bass-core /
+    los-tv-x86 remotes are forked into BlissOS rather than pushed
+    upstream. Local fixture remotes with no GitHub owner stay writable
+    unless the remote name itself is a known fetch-only remote such as
+    BlissRoms.
     """
     if name in READONLY_REMOTE_NAMES:
         return True
@@ -754,7 +792,7 @@ def default_publish_branch(path: Path, snap: dict[str, str] | None, owner: str =
         current = cur
     else:
         current = ""
-    if owner == BLISSOS_ORG:
+    if owner == BLISSOS_ORG or (owner or "").lower() == ANANDA_AROPA_ORG:
         return BLISSOS_BRANCH
     if (owner or "").lower() == ANDROID_GENERIC_ORG:
         return ANDROID_GENERIC_BRANCH
@@ -843,6 +881,12 @@ def plan_publish(
             branch = default_publish_branch(path, snap, owner)
         if (owner or "").lower() == ANDROID_GENERIC_ORG:
             branch = android_generic_publish_branch(path, snap)
+            if not github_branch_exists(owner, repo, branch) and not remote_has_branch(
+                path, publish_remote, branch
+            ):
+                needs_branch = True
+        elif (owner or "").lower() == ANANDA_AROPA_ORG:
+            branch = BLISSOS_BRANCH
             if not github_branch_exists(owner, repo, branch) and not remote_has_branch(
                 path, publish_remote, branch
             ):

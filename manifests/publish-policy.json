@@ -1,0 +1,26 @@
+{
+  "writable_github_orgs": [
+    "BlissOS",
+    "BlissOS-private",
+    "android-generic",
+    "Ananda-Aropa"
+  ],
+  "readonly_remote_names": [
+    "BlissRoms",
+    "BlissRoms-GitLab",
+    "BlissRoms-Devices",
+    "bass-core",
+    "los-tv-x86"
+  ],
+  "readonly_url_markers": [
+    "github.com/blissroms/",
+    "github.com:blissroms/",
+    "github.com/projectceladon/",
+    "github.com:projectceladon/",
+    "github.com/waydroid/",
+    "github.com:waydroid/",
+    "github.com/los-tv-x86/",
+    "github.com:los-tv-x86/",
+    "gitlab.com/blisslabs/blissroms"
+  ]
+}
