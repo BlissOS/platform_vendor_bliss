@@ -108,12 +108,9 @@ the living branch manifest with that SHA pin.
 remote-tracking refs first, then the destination branch tip. After every pin
 is reachable, it offers to push the snapshot to
 `git@github.com:BlissOS/platform_manifest` on `snapshots/<snapshot-name>`.
-That snapshot branch rewrites `default.xml` to include the pinned manifest, so
-users can initialize it with:
-
-```bash
-repo init -u https://github.com/BlissOS/platform_manifest.git -b snapshots/xylobium-x86-20261231 --git-lfs
-```
+That snapshot branch rewrites `default.xml` to include the pinned manifest.
+The public `platform_manifest` README documents both living and snapshot
+`repo init` commands without naming a specific snapshot date.
 
 Use `--no-push` to skip that prompt. Keep the living `xylobium-x86` branch on
 branch tips.
