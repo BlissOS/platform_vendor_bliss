@@ -25,6 +25,7 @@
 # snapshot. Use --fetch to update remote-tracking refs first.
 # Writable publish orgs are listed in manifests/publish-policy.json.
 # Defaults: BlissOS, android-generic, Ananda-Aropa. BlissOS-private is fetch-only.
+# android_generic_publish_paths lists Intel codec checkouts that publish to android-generic.
 # --prepare retargets BlissRoms, Waydroid, bass-core, and other upstream
 # checkouts to BlissOS forks, creates an SSH push remote when only HTTPS exists,
 # unshallows history, and can --fork a missing BlissOS repo.

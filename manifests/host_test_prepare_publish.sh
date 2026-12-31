@@ -48,6 +48,7 @@ cat > "$WORK/bin/repo" <<'EOF'
 #!/bin/bash
 if [ "$1" = "list" ]; then
     echo "packages/apps/Demo"
+    [ -d vendor/intel/mediasdk_c2 ] && echo "vendor/intel/mediasdk_c2"
     exit 0
 fi
 echo "unexpected repo $*" >&2
@@ -406,6 +407,46 @@ else
     else
         fail "bos-private checkout did not target the public bos remote"
         cat "$WORK/private.log"
+    fi
+fi
+
+# Intel codec paths listed for android-generic must not retarget to BlissOS.
+mkdir -p "$WORK/workspace/vendor/intel/mediasdk_c2" "$WORK/android-generic"
+git init -q --bare "$WORK/remotes/vendor_intel_mediasdk_c2.git"
+git -C "$WORK/remotes/vendor_intel_mediasdk_c2.git" symbolic-ref HEAD refs/heads/main
+git init -q "$WORK/workspace/vendor/intel/mediasdk_c2"
+git_id "$WORK/workspace/vendor/intel/mediasdk_c2"
+echo seed > "$WORK/workspace/vendor/intel/mediasdk_c2/README"
+git -C "$WORK/workspace/vendor/intel/mediasdk_c2" add README
+git -C "$WORK/workspace/vendor/intel/mediasdk_c2" commit -q -m "seed"
+git -C "$WORK/workspace/vendor/intel/mediasdk_c2" branch -M main
+git -C "$WORK/workspace/vendor/intel/mediasdk_c2" remote add ghub "$WORK/remotes/vendor_intel_mediasdk_c2.git"
+git -C "$WORK/workspace/vendor/intel/mediasdk_c2" push -q -u ghub HEAD
+git -C "$WORK/workspace/vendor/intel/mediasdk_c2" commit -q --allow-empty -m "x86 work"
+codec_head="$(git -C "$WORK/workspace/vendor/intel/mediasdk_c2" rev-parse HEAD)"
+export ANDROID_GENERIC_REMOTE_BASE="$WORK/android-generic"
+cat > "$WORK/workspace/.repo/manifests/android-x86/snapshots/xylobium-x86-fixture.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="ghub" fetch="https://github.com/"/>
+  <project path="vendor/intel/mediasdk_c2" name="Bliss-Bass/vendor_intel_mediasdk_c2" remote="ghub" revision="${codec_head}" dest-branch="main" upstream="main"/>
+</manifest>
+EOF
+if run_check >"$WORK/ag.log" 2>&1; then
+    fail "android-generic codec checkout should fail --snapshot-drift"
+else
+    if grep -q 'NEEDS_RETARGET' "$WORK/ag.log" && grep -q 'NEEDS_FORK' "$WORK/ag.log" \
+        && grep -q 'android-generic/vendor_intel_mediasdk_c2' "$WORK/ag.log"; then
+        pass "listed Intel codec checkout is retargeted toward android-generic"
+    else
+        fail "android-generic codec drift output missing AG fork/retarget"
+        cat "$WORK/ag.log"
+    fi
+    if grep -q 'BlissOS/vendor_intel_mediasdk_c2' "$WORK/ag.log"; then
+        fail "android-generic codec drift output still proposes a BlissOS fork"
+        cat "$WORK/ag.log"
+    else
+        pass "android-generic codec drift output does not propose a BlissOS fork"
     fi
 fi
 

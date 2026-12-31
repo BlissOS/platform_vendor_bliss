@@ -42,6 +42,9 @@ Writable publish orgs live in `manifests/publish-policy.json`.
 The default list is BlissOS, android-generic, and Ananda-Aropa.
 android-generic and Ananda-Aropa pushes use the Bliss OS branch names
 `xylobium-x86` or `xylobium-x86-celadon`, not upstream `main`/`celadon`.
+`android_generic_publish_paths` in that policy file lists checkouts that
+publish to android-generic instead of BlissOS, currently
+`vendor/intel/mediasdk_c2` and `vendor/intel/external/onevpl-intel-gpu`.
 BlissOS-private, BlissRoms, Waydroid, Celadon, bass-core/`los-tv-x86`,
 Bliss-Bass, and other upstream GitHub orgs are fetch-only. Private
 `bos-private` remotes stay on the checkout for fetch, but publish goes
@@ -82,7 +85,9 @@ vendor/bliss/manifests/release-prep.sh
 `release-prep.sh` reads the latest revisional snapshot and the publish
 results, then updates `default.xml` and `android-x86/{00-remotes,01-remove,02-android-x86,03-extras,04-custom,05-modified,blissos}.xml`.
 It adds the `bos` remote when missing, retargets published BlissOS forks
-to `xylobium-x86`, and replaces living SHA pins with branch or tag names.
+to `xylobium-x86`, retargets `android_generic_publish_paths` to
+`ag-github` / `xylobium-x86`, and replaces living SHA pins with branch
+or tag names.
 SHA pins stay in `android-x86/snapshots/`.
 
 Find git dirs that `repo` does not know about:

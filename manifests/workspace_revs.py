@@ -60,6 +60,8 @@ PUBLISH_POLICY_NAME = "publish-policy.json"
 WRITABLE_GITHUB_ORGS: set[str] = set()
 READONLY_REMOTE_NAMES: set[str] = set()
 READONLY_URL_MARKERS: tuple[str, ...] = ()
+ANDROID_GENERIC_PUBLISH_PATHS: dict[str, str] = {}
+ANDROID_GENERIC_REMOTE_NAME = "ag-github"
 _GH_EXISTS: dict[str, bool] = {}
 _GH_BRANCH: dict[str, bool] = {}
 _LS_REMOTE_TIPS: dict[tuple[str, str], str] = {}
@@ -91,20 +93,36 @@ def load_publish_policy(path: Path | None = None) -> dict[str, Any]:
     markers = tuple(
         str(item).strip().lower() for item in (data.get("readonly_url_markers") or []) if str(item).strip()
     )
+    raw_ag = data.get("android_generic_publish_paths") or {}
+    ag_paths: dict[str, str] = {}
+    if isinstance(raw_ag, dict):
+        for path, repo in raw_ag.items():
+            rel = str(path).strip().strip("/")
+            name = str(repo).strip()
+            if rel and name:
+                ag_paths[rel] = name
+    elif isinstance(raw_ag, list):
+        for path in raw_ag:
+            rel = str(path).strip().strip("/")
+            if rel:
+                ag_paths[rel] = rel.rsplit("/", 1)[-1]
     return {
         "path": policy_file,
         "writable_github_orgs": orgs,
         "readonly_remote_names": names,
         "readonly_url_markers": markers,
+        "android_generic_publish_paths": ag_paths,
     }
 
 
 def apply_publish_policy(path: Path | None = None) -> dict[str, Any]:
     global WRITABLE_GITHUB_ORGS, READONLY_REMOTE_NAMES, READONLY_URL_MARKERS
+    global ANDROID_GENERIC_PUBLISH_PATHS
     policy = load_publish_policy(path)
     WRITABLE_GITHUB_ORGS = set(policy["writable_github_orgs"])
     READONLY_REMOTE_NAMES = set(policy["readonly_remote_names"])
     READONLY_URL_MARKERS = tuple(policy["readonly_url_markers"])
+    ANDROID_GENERIC_PUBLISH_PATHS = dict(policy["android_generic_publish_paths"])
     return policy
 
 
@@ -674,6 +692,26 @@ def blissos_clone_url(project_name: str) -> str:
     return github_ssh_url(BLISSOS_ORG, project_name)
 
 
+def android_generic_clone_url(project_name: str) -> str:
+    base = os.environ.get("ANDROID_GENERIC_REMOTE_BASE", "").rstrip("/")
+    repo = (project_name or "").split("/")[-1]
+    if base:
+        return f"{base}/{repo}"
+    return github_ssh_url(ANDROID_GENERIC_ORG, repo)
+
+
+def android_generic_publish_repo(path: Path | str, project_name: str = "") -> str:
+    text = path.as_posix() if isinstance(path, Path) else str(path or "")
+    text = text.replace("\\", "/").rstrip("/")
+    for rel, repo in ANDROID_GENERIC_PUBLISH_PATHS.items():
+        if text == rel or text.endswith("/" + rel):
+            return repo
+    name = (project_name or "").split("/")[-1]
+    if name and name in ANDROID_GENERIC_PUBLISH_PATHS.values():
+        return name
+    return ""
+
+
 def bliss_bass_clone_url(project_name: str) -> str:
     base = os.environ.get("BLISS_BASS_REMOTE_BASE", "").rstrip("/")
     repo = project_name.split("/")[-1] if project_name else project_name
@@ -701,6 +739,8 @@ def github_repo_exists(owner: str, repo: str) -> bool:
             url = blissos_clone_url(repo)
         elif owner == BLISS_BASS_ORG:
             url = bliss_bass_clone_url(repo)
+        elif owner.lower() == ANDROID_GENERIC_ORG:
+            url = android_generic_clone_url(repo)
         path = local_bare_or_dir(url) if url else None
         exists = bool(path and path.exists())
         _GH_EXISTS[key] = exists
@@ -721,7 +761,12 @@ def github_branch_exists(owner: str, repo: str, branch: str) -> bool:
     if key in _GH_BRANCH:
         return _GH_BRANCH[key]
     if os.environ.get("BLISS_SKIP_GH") == "1":
-        url = blissos_clone_url(repo) if owner == BLISSOS_ORG else bliss_bass_clone_url(repo)
+        if owner == BLISSOS_ORG:
+            url = blissos_clone_url(repo)
+        elif owner.lower() == ANDROID_GENERIC_ORG:
+            url = android_generic_clone_url(repo)
+        else:
+            url = bliss_bass_clone_url(repo)
         rc, out, _ = run(["git", "ls-remote", "--heads", url, branch])
         exists = rc == 0 and bool(out)
         _GH_BRANCH[key] = exists
@@ -851,7 +896,44 @@ def plan_publish(
         chosen_remote, chosen_url
     )
 
-    if foreign:
+    ag_repo = android_generic_publish_repo(path, project_name or source_repo)
+    if ag_repo:
+        needs_retarget = True
+        owner = ANDROID_GENERIC_ORG
+        repo = ag_repo
+        publish_url = android_generic_clone_url(repo)
+        if source_owner and source_repo:
+            fork_source = f"{source_owner}/{source_repo}"
+        elif project_name:
+            fork_source = project_name
+        existing = find_ssh_remote(path, ANDROID_GENERIC_ORG, repo)
+        if not existing:
+            existing = find_remote_by_url(path, f"github.com/{ANDROID_GENERIC_ORG}/{repo}")
+        if not existing:
+            existing = find_remote_by_url(path, f"github.com:{ANDROID_GENERIC_ORG}/{repo}")
+        if not existing:
+            for candidate in (ANDROID_GENERIC_REMOTE_NAME, "ag", "android-generic"):
+                if candidate in [item.get("name") for item in remotes]:
+                    existing = candidate
+                    break
+        publish_remote = existing or ANDROID_GENERIC_REMOTE_NAME
+        branch = ANDROID_GENERIC_BRANCH
+        repo_exists = github_repo_exists(owner, repo)
+        if not repo_exists:
+            needs_fork = True
+        elif not github_branch_exists(owner, repo, branch) and not remote_has_branch(
+            path, publish_remote, branch
+        ):
+            needs_branch = True
+        current_owner, current_repo = github_owner_repo(chosen_url)
+        if (
+            current_owner.lower() == ANDROID_GENERIC_ORG
+            and current_repo == repo
+            and not needs_fork
+            and not needs_branch
+        ):
+            needs_retarget = False
+    elif foreign:
         needs_retarget = True
         owner = BLISSOS_ORG
         repo = blissos_publish_repo(project_name, source_owner, source_repo or project_name)
@@ -1643,7 +1725,7 @@ def prepare_publish_item(
     repo = item.get("publish_repo") or ""
     missing_repo = bool(
         (item.get("needs_fork") or item.get("needs_retarget"))
-        and owner == BLISSOS_ORG
+        and is_writable_org(owner)
         and repo
         and not github_repo_exists(owner, repo)
     )
@@ -1664,9 +1746,12 @@ def prepare_publish_item(
     publish_url = item.get("ssh_url") or item.get("remote_url") or ""
     publish_remote = item.get("remote") or ""
     if item.get("needs_retarget") and publish_url:
-        remote_name = publish_remote or "bos"
+        default_remote = ANDROID_GENERIC_REMOTE_NAME if (item.get("publish_owner") or "").lower() == ANDROID_GENERIC_ORG else "bos"
+        remote_name = publish_remote or default_remote
         if item.get("needs_ssh") and not remote_name.endswith("-ssh") and remote_name != "ssh":
-            remote_name = ssh_remote_name_for(path, remote_name if remote_url_for(path, remote_name) else "bos")
+            remote_name = ssh_remote_name_for(
+                path, remote_name if remote_url_for(path, remote_name) else default_remote
+            )
         added, detail = ensure_remote(path, remote_name, to_ssh_url(publish_url) or publish_url, dry_run=dry_run)
         notes.append(detail or f"add {remote_name} {publish_url}")
         ok = ok and added

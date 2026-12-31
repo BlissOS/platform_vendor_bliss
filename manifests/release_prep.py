@@ -170,15 +170,30 @@ def blissos_ready(repo: str, branch: str) -> bool:
     )
 
 
+def android_generic_ready(repo: str, branch: str) -> bool:
+    if not repo or not branch:
+        return False
+    return wr.github_repo_exists(wr.ANDROID_GENERIC_ORG, repo) and wr.github_branch_exists(
+        wr.ANDROID_GENERIC_ORG, repo, branch
+    )
+
+
 def publish_repo_for(snap: dict[str, str]) -> str:
     owner, repo = wr.github_owner_repo(snap.get("clone_url") or "")
     return wr.blissos_publish_repo(snap.get("name") or "", owner, repo)
 
 
-def living_already_published(living: dict[str, str]) -> bool:
+def living_already_published(living: dict[str, str], path: str = "") -> bool:
     remote = living.get("remote") or ""
     name = living.get("name") or ""
     revision = wr.strip_ref(living.get("revision") or "")
+    ag_repo = wr.android_generic_publish_repo(path or living.get("path") or "", name)
+    if ag_repo:
+        return remote in {wr.ANDROID_GENERIC_REMOTE_NAME, "ag", "ag-github"} and revision in (
+            "",
+            wr.ANDROID_GENERIC_BRANCH,
+            f"{wr.ANDROID_GENERIC_BRANCH}-celadon",
+        )
     if remote == "bos" and revision in ("", wr.BLISSOS_BRANCH, f"{wr.BLISSOS_BRANCH}-celadon"):
         return True
     parts = [part for part in name.split("/") if part]
@@ -194,7 +209,7 @@ def living_already_published(living: dict[str, str]) -> bool:
 def needs_retarget(snap: dict[str, str], living: dict[str, str] | str = "") -> bool:
     if isinstance(living, str):
         living = {"remote": living}
-    if living_already_published(living):
+    if living_already_published(living, snap.get("path") or living.get("path") or ""):
         return False
     living_remote = living.get("remote") or ""
     remote = living_remote or snap.get("remote") or ""
@@ -235,7 +250,26 @@ def desired_project(
         "action": "keep",
         "reason": "",
     }
-    if living_already_published(living) and not is_commit_sha(living_rev):
+    if living_already_published(living, path) and not is_commit_sha(living_rev):
+        return plan
+    ag_repo = wr.android_generic_publish_repo(path, living_name or snap.get("name") or "")
+    if ag_repo:
+        dest = wr.ANDROID_GENERIC_BRANCH
+        if path.endswith("_celadon") or (snap.get("dest_branch") or "").endswith("celadon"):
+            dest = f"{wr.ANDROID_GENERIC_BRANCH}-celadon"
+        if android_generic_ready(ag_repo, dest):
+            plan.update(
+                {
+                    "name": ag_repo,
+                    "remote": wr.ANDROID_GENERIC_REMOTE_NAME,
+                    "revision": dest,
+                    "action": "retarget",
+                    "reason": f"android-generic/{ag_repo} {dest}",
+                }
+            )
+            return plan
+        plan["action"] = "skip-retarget"
+        plan["reason"] = f"android-generic/{ag_repo} {dest} missing"
         return plan
     retarget = needs_retarget(snap, living)
     if retarget:

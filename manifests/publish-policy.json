@@ -4,6 +4,10 @@
     "android-generic",
     "Ananda-Aropa"
   ],
+  "android_generic_publish_paths": {
+    "vendor/intel/mediasdk_c2": "vendor_intel_mediasdk_c2",
+    "vendor/intel/external/onevpl-intel-gpu": "vendor_intel_external_onevpl-intel-gpu"
+  },
   "readonly_remote_names": [
     "BlissRoms",
     "BlissRoms-GitLab",
