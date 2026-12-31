@@ -13,8 +13,14 @@
 #
 # Usage:
 #   manifests/update-snapshot.sh
+#   manifests/update-snapshot.sh --push --yes
+#   manifests/update-snapshot.sh --no-push
 #   manifests/update-snapshot.sh --output /path/to/xylobium-x86-YYYYMMDD.xml
 #   BLISS_WORKSPACE_DIR=/path/to/aosptree manifests/update-snapshot.sh
+#
+# After writing the snapshot, the default path verifies the pins and offers to
+# upload that file to snapshots/<snapshot-name> on BlissOS/platform_manifest.
+# Living xylobium-x86 and README stay unchanged.
 #
 set -euo pipefail
 
@@ -23,6 +29,10 @@ WORKSPACE="${BLISS_WORKSPACE_DIR:-$(cd "$VENDOR_DIR/../.." && pwd)}"
 MANIFESTS="${WORKSPACE}/.repo/manifests"
 STAMP="$(date -u +%Y%m%d)"
 OUTPUT="${MANIFESTS}/android-x86/snapshots/xylobium-x86-${STAMP}.xml"
+PUSH=0
+YES=0
+DRY_RUN=0
+NO_PUSH=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -30,8 +40,24 @@ while [ $# -gt 0 ]; do
             OUTPUT="$2"
             shift 2
             ;;
+        --push)
+            PUSH=1
+            shift
+            ;;
+        --yes)
+            YES=1
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --no-push)
+            NO_PUSH=1
+            shift
+            ;;
         --help|-h)
-            sed -n '2,20p' "$0"
+            sed -n '2,23p' "$0"
             exit 0
             ;;
         *)
@@ -65,3 +91,19 @@ fi
 projects="$(grep -c '<project ' "$OUTPUT" || true)"
 echo "wrote ${OUTPUT}"
 echo "projects: ${projects}"
+
+if [ "$NO_PUSH" -eq 1 ]; then
+    exit 0
+fi
+
+verify_args=(--snapshot "$OUTPUT")
+if [ "$PUSH" -eq 1 ]; then
+    verify_args+=(--push)
+fi
+if [ "$YES" -eq 1 ]; then
+    verify_args+=(--yes)
+fi
+if [ "$DRY_RUN" -eq 1 ]; then
+    verify_args+=(--dry-run)
+fi
+bash "${VENDOR_DIR}/manifests/verify-snapshot-pins.sh" "${verify_args[@]}"

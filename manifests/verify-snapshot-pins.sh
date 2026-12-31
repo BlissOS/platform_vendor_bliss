@@ -3,7 +3,9 @@
 # destination branch tip. Defaults to the newest
 # android-x86/snapshots/xylobium-x86-*.xml.
 #
-#   manifests/verify-snapshot-pins.sh
+# Snapshot create+upload lives in update-snapshot.sh. This helper re-checks
+# pins and can still offer the snapshots/* branch push.
+#
 #   manifests/verify-snapshot-pins.sh --no-push
 #   manifests/verify-snapshot-pins.sh --push --yes
 #   manifests/verify-snapshot-pins.sh .repo/manifests/android-x86/snapshots/xylobium-x86-20261128.xml

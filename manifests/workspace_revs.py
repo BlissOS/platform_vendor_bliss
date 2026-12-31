@@ -1767,7 +1767,7 @@ def regen_static_manifest(vendor: Path, workspace: Path) -> tuple[bool, str]:
     env = os.environ.copy()
     env["BLISS_WORKSPACE_DIR"] = str(workspace)
     proc = subprocess.run(
-        ["bash", str(script)],
+        ["bash", str(script), "--no-push"],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -2378,6 +2378,7 @@ def offer_snapshot_branch_push(
         print(f"[DRY-RUN] git -C {manifests} add {rel} default.xml")
         print(f"[DRY-RUN] git -C {manifests} commit -m 'x86: Pin {snapshot.stem} snapshot.'")
         print(f"[DRY-RUN] git -C {manifests} push {remote} HEAD:refs/heads/{branch}")
+        print("[DRY-RUN] living xylobium-x86 and README are left unchanged")
         if previous:
             print(f"[DRY-RUN] git -C {manifests} checkout {previous}")
         return 0
