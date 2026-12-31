@@ -122,6 +122,12 @@ else
     fail "dry-run missing snapshots/* branch"
     cat "$WORK/push.log"
 fi
+if grep -q 'rewrite .*default.xml to include android-x86/snapshots/xylobium-x86-fixture.xml' "$WORK/push.log"; then
+    pass "snapshot branch dry-run pins default.xml to the snapshot"
+else
+    fail "dry-run did not pin default.xml for repo init"
+    cat "$WORK/push.log"
+fi
 if grep -q 'BlissOS-private\|origin ' "$WORK/push.log"; then
     fail "snapshot push should not target BlissOS-private/origin"
     cat "$WORK/push.log"

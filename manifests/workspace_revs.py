@@ -2328,6 +2328,21 @@ def snapshot_branch_name(snapshot: Path) -> str:
     return f"snapshots/{snapshot.stem}"
 
 
+def pin_snapshot_default_xml(manifests: Path, snapshot: Path) -> Path:
+    """Point a snapshots/* branch at the SHA-pinned snapshot manifest."""
+    rel = snapshot.resolve().relative_to(manifests.resolve()).as_posix()
+    default_xml = manifests / "default.xml"
+    default_xml.write_text(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!-- Pinned snapshot. Living branch manifests stay on xylobium-x86. -->\n"
+        "<manifest>\n"
+        f"  <include name=\"{rel}\" />\n"
+        "</manifest>\n",
+        encoding="utf-8",
+    )
+    return default_xml
+
+
 def offer_snapshot_branch_push(
     workspace: Path,
     snapshot: Path,
@@ -2359,7 +2374,8 @@ def offer_snapshot_branch_push(
     rc_head, previous_sha = git(manifests, "rev-parse", "HEAD")
     if dry_run:
         print(f"[DRY-RUN] git -C {manifests} checkout -B {branch}")
-        print(f"[DRY-RUN] git -C {manifests} add {rel}")
+        print(f"[DRY-RUN] rewrite {manifests / 'default.xml'} to include {rel}")
+        print(f"[DRY-RUN] git -C {manifests} add {rel} default.xml")
         print(f"[DRY-RUN] git -C {manifests} commit -m 'x86: Pin {snapshot.stem} snapshot.'")
         print(f"[DRY-RUN] git -C {manifests} push {remote} HEAD:refs/heads/{branch}")
         if previous:
@@ -2370,8 +2386,9 @@ def offer_snapshot_branch_push(
     if not ok:
         print(f"summary: could not create {branch}: {detail}")
         return 2
-    run_git(manifests, "add", str(rel), dry_run=False)
-    rc_dirty, dirty = git(manifests, "status", "--porcelain", "--", str(rel))
+    pin_snapshot_default_xml(manifests, snapshot)
+    run_git(manifests, "add", str(rel), "default.xml", dry_run=False)
+    rc_dirty, dirty = git(manifests, "status", "--porcelain", "--", str(rel), "default.xml")
     if rc_dirty == 0 and dirty:
         ok, detail = run_git(
             manifests,
