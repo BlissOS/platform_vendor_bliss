@@ -74,6 +74,17 @@ print the commands only. Dirty checkouts are skipped until they are
 committed. After the BlissOS `xylobium-x86` branches exist, retarget the
 living manifest with `extend-project` in `android-x86/blissos.xml`.
 
+```bash
+vendor/bliss/manifests/release-prep.sh --dry-run
+vendor/bliss/manifests/release-prep.sh
+```
+
+`release-prep.sh` reads the latest revisional snapshot and the publish
+results, then updates `default.xml` and `android-x86/{00-remotes,01-remove,02-android-x86,03-extras,04-custom,05-modified,blissos}.xml`.
+It adds the `bos` remote when missing, retargets published BlissOS forks
+to `xylobium-x86`, and replaces living SHA pins with branch or tag names.
+SHA pins stay in `android-x86/snapshots/`.
+
 Find git dirs that `repo` does not know about:
 
 ```bash
