@@ -97,8 +97,15 @@ After the tree is the pin you want:
 ```bash
 vendor/bliss/manifests/update-snapshot.sh
 vendor/bliss/manifests/verify-snapshot-pins.sh
+vendor/bliss/manifests/verify-snapshot-pins.sh --push --yes
 ```
 
 `update-snapshot.sh` runs `repo manifest -r` and writes
 `.repo/manifests/android-x86/snapshots/xylobium-x86-YYYYMMDD.xml`. Do not replace
 the living branch manifest with that SHA pin.
+
+`verify-snapshot-pins.sh` checks each pin against the checkout's local
+remote-tracking refs first, then the destination branch tip. After every pin
+is reachable, it offers to push the snapshot to
+`git@github.com:BlissOS/platform_manifest` on `snapshots/<snapshot-name>`.
+Use `--no-push` to skip that prompt.

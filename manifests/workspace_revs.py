@@ -19,7 +19,7 @@ Usage (prefer the thin shell wrappers):
   manifests/check-workspace-drift.sh --snapshot-drift [--push] [--regen]
   manifests/check-workspace-drift.sh --snapshot-drift --prepare [--fork]
   manifests/prepare-publish.sh [--fork] [--yes] [--dry-run]
-  manifests/verify-snapshot-pins.sh [snapshot.xml]
+  manifests/verify-snapshot-pins.sh [snapshot.xml] [--push] [--yes] [--dry-run]
 """
 
 from __future__ import annotations
@@ -31,11 +31,17 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
+import urllib.parse
+
+# repo resolves fetch=".." with urljoin(); ssh/git URLs need the same treatment.
+urllib.parse.uses_relative.extend(["ssh", "git", "persistent-https"])
+urllib.parse.uses_netloc.extend(["ssh", "git", "persistent-https"])
 
 
 SCHEMA_VENDOR = "bliss.workspace-revs/v1"
@@ -56,6 +62,8 @@ READONLY_REMOTE_NAMES: set[str] = set()
 READONLY_URL_MARKERS: tuple[str, ...] = ()
 _GH_EXISTS: dict[str, bool] = {}
 _GH_BRANCH: dict[str, bool] = {}
+_LS_REMOTE_TIPS: dict[tuple[str, str], str] = {}
+_LS_REMOTE_LOCK = threading.Lock()
 
 
 def publish_policy_path() -> Path:
@@ -988,16 +996,9 @@ def publish_ref_prefixes(path: Path, remotes: list[str]) -> tuple[str, ...]:
     return tuple(prefixes)
 
 
-def head_is_on_network_remote(path: Path, remotes: list[str]) -> bool:
-    """True when HEAD is already on a network remote or repo m/ ref.
-
-    AOSP repo checkouts are often detached or shallow, and `m/<revision>` is the
-    ref repo actually updates. Treat HEAD as pushed when it equals a remote tip
-    or is an ancestor of one. Avoid `for-each-ref --contains` and `rev-list
-    --not --remotes`; both are too slow or fail on shallow prebuilts.
-    """
-    rc_head, head = git(path, "rev-parse", "HEAD")
-    if rc_head != 0 or not head:
+def rev_is_on_network_remote(path: Path, rev: str, remotes: list[str]) -> bool:
+    """True when rev is already on a network remote or repo m/ ref."""
+    if not rev:
         return False
 
     prefixes = publish_ref_prefixes(path, remotes)
@@ -1015,7 +1016,7 @@ def head_is_on_network_remote(path: Path, remotes: list[str]) -> bool:
             continue
         if not ref.startswith(prefixes):
             continue
-        if sha == head:
+        if sha == rev:
             return True
         tips.append(sha)
 
@@ -1024,10 +1025,24 @@ def head_is_on_network_remote(path: Path, remotes: list[str]) -> bool:
         if sha in seen:
             continue
         seen.add(sha)
-        rc_anc, _ = git(path, "merge-base", "--is-ancestor", head, sha)
+        rc_anc, _ = git(path, "merge-base", "--is-ancestor", rev, sha)
         if rc_anc == 0:
             return True
     return False
+
+
+def head_is_on_network_remote(path: Path, remotes: list[str]) -> bool:
+    """True when HEAD is already on a network remote or repo m/ ref.
+
+    AOSP repo checkouts are often detached or shallow, and `m/<revision>` is the
+    ref repo actually updates. Treat HEAD as pushed when it equals a remote tip
+    or is an ancestor of one. Avoid `for-each-ref --contains` and `rev-list
+    --not --remotes`; both are too slow or fail on shallow prebuilts.
+    """
+    rc_head, head = git(path, "rev-parse", "HEAD")
+    if rc_head != 0 or not head:
+        return False
+    return rev_is_on_network_remote(path, head, remotes)
 
 
 def resolve_remote_tip(path: Path, snap: dict[str, str] | None) -> tuple[str, str]:
@@ -2131,6 +2146,16 @@ def flatten_includes(path: Path, seen: set[str] | None = None) -> ET.Element:
     return root
 
 
+def normalize_manifest_url(url: str) -> str:
+    """Match repo: strip trailing slashes and convert git@host:path to ssh://."""
+    text = (url or "").rstrip("/")
+    if not text:
+        return ""
+    if "://" not in text and re.match(r"^[^/:]+@[^/:]+:", text):
+        return "ssh://" + text.replace(":", "/", 1)
+    return text
+
+
 def resolve_fetch(fetch: str, manifest_url: str = "") -> str:
     if not fetch:
         return ""
@@ -2138,11 +2163,12 @@ def resolve_fetch(fetch: str, manifest_url: str = "") -> str:
         return fetch.rstrip("/")
     if not manifest_url:
         return fetch
-    base = manifest_url.rstrip("/")
+    base = normalize_manifest_url(manifest_url)
+    fetch_url = fetch
     if base.find(":") != base.find("/") - 1:
-        joined = re.sub(r"^gopher://", "", urljoin("gopher://" + base, fetch))
+        joined = re.sub(r"^gopher://", "", urljoin("gopher://" + base, fetch_url))
     else:
-        joined = urljoin(base, fetch)
+        joined = urljoin(base, fetch_url)
     return joined.rstrip("/")
 
 
@@ -2160,32 +2186,218 @@ def project_clone_url(root: ET.Element, project: ET.Element, manifest_url: str =
     return f"{fetch}/{name}"
 
 
-def verify_one_pin(label: str, url: str, rev: str, *, verbose: bool) -> bool:
-    rc, out, err = run(["git", "ls-remote", url, rev])
-    if rc == 0 and out and (rev in out or not SHA_RE.match(rev)):
-        print(f"[OK]       {label} {rev[:12] if SHA_RE.match(rev) else rev}")
-        return True
-    # GitHub often omits a raw SHA from ls-remote even when a branch contains it.
-    if SHA_RE.match(rev):
-        import tempfile
+def strip_ref_name(ref: str) -> str:
+    text = (ref or "").strip()
+    for prefix in ("refs/heads/", "refs/tags/"):
+        if text.startswith(prefix):
+            return text[len(prefix) :]
+    return text
 
-        tmp = tempfile.mkdtemp(prefix="bliss-verify-pin-")
-        try:
-            run(["git", "init", "-q", tmp])
-            run(["git", "-C", tmp, "remote", "add", "origin", url])
-            frc, _, ferr = run(["git", "-C", tmp, "fetch", "--depth", "1", "origin", rev])
-            if frc == 0:
-                print(f"[OK]       {label} {rev[:12]}")
-                return True
-            err = ferr or err
-        finally:
-            import shutil
 
-            shutil.rmtree(tmp, ignore_errors=True)
-    print(f"[UNPUSHED] {label} {rev[:12]}  {url}")
-    if verbose and err:
-        print(f"           {err.splitlines()[-1][:160]}")
+def pin_on_local_tracking_refs(checkout: Path, rev: str, dest_branch: str = "") -> bool:
+    """True when the pin is already present on a local remote-tracking or m/ ref."""
+    if not checkout or not is_git(checkout) or not rev:
+        return False
+    rc_names, names = git(checkout, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/remotes")
+    if rc_names != 0 or not names:
+        return False
+    dest = strip_ref_name(dest_branch)
+    dest_tips: list[str] = []
+    for line in names.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        ref, sha = parts
+        if ref.endswith("/HEAD"):
+            continue
+        if sha == rev:
+            return True
+        if dest and (ref == f"m/{dest}" or ref.endswith(f"/{dest}")):
+            dest_tips.append(sha)
+    rc_obj, _ = git(checkout, "cat-file", "-e", f"{rev}^{{commit}}")
+    if rc_obj != 0:
+        return False
+    seen: set[str] = set()
+    for sha in dest_tips:
+        if sha in seen:
+            continue
+        seen.add(sha)
+        rc_anc, _ = git(checkout, "merge-base", "--is-ancestor", rev, sha)
+        if rc_anc == 0:
+            return True
     return False
+
+
+def ls_remote_tip(url: str, branch: str) -> str:
+    if not url:
+        return ""
+    key = (url, branch or "HEAD")
+    with _LS_REMOTE_LOCK:
+        cached = _LS_REMOTE_TIPS.get(key)
+    if cached is not None:
+        return cached
+    query = branch or "HEAD"
+    rc, out, _ = run(["git", "ls-remote", url, query])
+    tip = ""
+    if rc == 0 and out:
+        tip = out.split()[0]
+    with _LS_REMOTE_LOCK:
+        _LS_REMOTE_TIPS[key] = tip
+    return tip
+
+
+def verify_one_pin(
+    label: str,
+    url: str,
+    rev: str,
+    *,
+    verbose: bool,
+    checkout: Path | None = None,
+    dest_branch: str = "",
+) -> bool:
+    shown = rev[:12] if SHA_RE.match(rev) else rev
+    if checkout and pin_on_local_tracking_refs(checkout, rev, dest_branch):
+        print(f"[OK]       {label} {shown}")
+        return True
+
+    urls: list[str] = []
+    if url:
+        urls.append(url)
+    if checkout and is_git(checkout):
+        for remote in listed_remotes(checkout):
+            remote_url = remote.get("url") or ""
+            if remote_url and remote_url not in urls and not is_local_url(remote_url):
+                urls.append(remote_url)
+
+    err = ""
+    dest = strip_ref_name(dest_branch)
+    for candidate in urls:
+        tip = ls_remote_tip(candidate, dest)
+        if tip and (tip == rev or not SHA_RE.match(rev)):
+            print(f"[OK]       {label} {shown}")
+            return True
+        if (
+            checkout
+            and tip
+            and SHA_RE.match(rev)
+            and git(checkout, "cat-file", "-e", f"{rev}^{{commit}}")[0] == 0
+            and git(checkout, "cat-file", "-e", f"{tip}^{{commit}}")[0] == 0
+        ):
+            rc_anc, _ = git(checkout, "merge-base", "--is-ancestor", rev, tip)
+            if rc_anc == 0:
+                print(f"[OK]       {label} {shown}")
+                return True
+        if not tip:
+            err = f"no remote tip for {candidate} {dest or 'HEAD'}"
+
+    print(f"[UNPUSHED] {label} {shown}  {url}")
+    if verbose and err:
+        print(f"           {err[:160]}")
+    return False
+
+
+def manifests_publish_remote(manifests: Path) -> tuple[str, str]:
+    """Return the public BlissOS manifests remote used for snapshot branches."""
+    preferred = ""
+    https_name = ""
+    rc, names = git(manifests, "remote")
+    if rc != 0:
+        return "", ""
+    remote_names = names.splitlines()
+    if "blissos" in remote_names:
+        url = remote_url_for(manifests, "blissos")
+        owner, repo = github_owner_repo(url)
+        if _filesystem_path(url) or ((owner or "").lower() == "blissos" and repo == "platform_manifest"):
+            return "blissos", url
+    for name in remote_names:
+        url = remote_url_for(manifests, name)
+        owner, repo = github_owner_repo(url)
+        if (owner or "").lower() != "blissos" or repo != "platform_manifest":
+            continue
+        if is_ssh_url(url):
+            return name, url
+        if not https_name:
+            https_name = name
+        preferred = preferred or name
+    if https_name:
+        return https_name, remote_url_for(manifests, https_name)
+    return preferred, remote_url_for(manifests, preferred) if preferred else ("", "")
+
+
+def snapshot_branch_name(snapshot: Path) -> str:
+    return f"snapshots/{snapshot.stem}"
+
+
+def offer_snapshot_branch_push(
+    workspace: Path,
+    snapshot: Path,
+    *,
+    assume_yes: bool,
+    dry_run: bool,
+    force_push: bool,
+) -> int:
+    manifests = workspace / ".repo" / "manifests"
+    if not is_git(manifests):
+        die(f"manifests checkout missing: {manifests}")
+    remote, remote_url = manifests_publish_remote(manifests)
+    if not remote:
+        die("no public BlissOS platform_manifest remote found")
+    if is_readonly_remote(remote, remote_url):
+        die(f"refusing to push snapshots to readonly remote {remote} {remote_url}")
+    branch = snapshot_branch_name(snapshot)
+    rel = snapshot.resolve().relative_to(manifests.resolve())
+    print(f"snapshot branch: {remote} {remote_url} {branch}")
+    if not force_push and not confirm(
+        f"Push {rel} to {remote}/{branch}?",
+        assume_yes=assume_yes,
+    ):
+        print("snapshot push skipped")
+        return 0
+
+    rc_branch, current = git(manifests, "rev-parse", "--abbrev-ref", "HEAD")
+    previous = current if rc_branch == 0 and current and current != "HEAD" else ""
+    rc_head, previous_sha = git(manifests, "rev-parse", "HEAD")
+    if dry_run:
+        print(f"[DRY-RUN] git -C {manifests} checkout -B {branch}")
+        print(f"[DRY-RUN] git -C {manifests} add {rel}")
+        print(f"[DRY-RUN] git -C {manifests} commit -m 'x86: Pin {snapshot.stem} snapshot.'")
+        print(f"[DRY-RUN] git -C {manifests} push {remote} HEAD:refs/heads/{branch}")
+        if previous:
+            print(f"[DRY-RUN] git -C {manifests} checkout {previous}")
+        return 0
+
+    ok, detail = run_git(manifests, "checkout", "-B", branch, dry_run=False)
+    if not ok:
+        print(f"summary: could not create {branch}: {detail}")
+        return 2
+    run_git(manifests, "add", str(rel), dry_run=False)
+    rc_dirty, dirty = git(manifests, "status", "--porcelain", "--", str(rel))
+    if rc_dirty == 0 and dirty:
+        ok, detail = run_git(
+            manifests,
+            "commit",
+            "-m",
+            f"x86: Pin {snapshot.stem} snapshot.",
+            dry_run=False,
+        )
+        if not ok:
+            print(f"summary: snapshot commit failed: {detail}")
+            if previous:
+                run_git(manifests, "checkout", previous, dry_run=False)
+            elif rc_head == 0 and previous_sha:
+                run_git(manifests, "checkout", previous_sha, dry_run=False)
+            return 2
+    pushed, detail = git_push(manifests, remote, branch, dry_run=False)
+    label = "PUSHED" if pushed else "PUSH_FAIL"
+    print(f"[{label}] {rel}  {remote} {remote_url} {branch}")
+    if detail:
+        for line in detail.splitlines()[-4:]:
+            print(f"         {line}")
+    if previous:
+        run_git(manifests, "checkout", previous, dry_run=False)
+    elif rc_head == 0 and previous_sha:
+        run_git(manifests, "checkout", previous_sha, dry_run=False)
+    return 0 if pushed else 2
 
 
 def cmd_verify_pins(args: argparse.Namespace) -> int:
@@ -2217,18 +2429,28 @@ def cmd_verify_pins(args: argparse.Namespace) -> int:
     failed = 0
     checked = 0
 
-    def one(el: ET.Element) -> tuple[str, str, str]:
+    def one(el: ET.Element) -> tuple[str, str, str, Path | None, str]:
         path = el.get("path") or el.get("name") or "?"
         rev = el.get("revision") or ""
         url = project_clone_url(root, el, manifest_url)
-        return path, url, rev
+        checkout = (workspace / path) if workspace and path else None
+        dest = el.get("dest-branch") or el.get("upstream") or ""
+        return path, url, rev, checkout, dest
 
     items = [one(el) for el in projects]
     workers = min(args.jobs, max(1, len(items)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = {
-            pool.submit(verify_one_pin, path, url, rev, verbose=args.verbose): path
-            for path, url, rev in items
+            pool.submit(
+                verify_one_pin,
+                path,
+                url,
+                rev,
+                verbose=args.verbose,
+                checkout=checkout if checkout and checkout.exists() else None,
+                dest_branch=dest,
+            ): path
+            for path, url, rev, checkout, dest in items
             if url and rev
         }
         for fut in as_completed(futs):
@@ -2238,13 +2460,21 @@ def cmd_verify_pins(args: argparse.Namespace) -> int:
             if checked % 50 == 0 or checked == len(futs):
                 print(f"... verified {checked}/{len(futs)}", file=sys.stderr)
 
-    skipped = len(items) - len([1 for _p, url, rev in items if url and rev])
+    skipped = len(items) - len([1 for _p, url, rev, _c, _d in items if url and rev])
     if skipped:
         print(f"skipped {skipped} project(s) with no clone URL or revision")
     if failed:
         print(f"summary: {failed} snapshot pin(s) not on remote")
         return 2
     print("summary: all snapshot pins reachable on remotes")
+    if workspace and not getattr(args, "no_push", False):
+        return offer_snapshot_branch_push(
+            workspace,
+            snapshot,
+            assume_yes=bool(getattr(args, "yes", False)),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            force_push=bool(getattr(args, "push", False)),
+        )
     return 0
 
 
@@ -2337,8 +2567,12 @@ def main() -> int:
 
     ver = sub.add_parser("verify-pins", help="Check snapshot SHAs exist on remotes")
     ver.add_argument("--snapshot", default="")
-    ver.add_argument("--jobs", "-j", type=int, default=8)
+    ver.add_argument("--jobs", "-j", type=int, default=16)
     ver.add_argument("--verbose", "-v", action="store_true")
+    ver.add_argument("--push", action="store_true", help="After a successful verify, push the snapshot branch")
+    ver.add_argument("--no-push", action="store_true", help="Do not offer to push the snapshot branch")
+    ver.add_argument("--yes", action="store_true", help="Accept the snapshot-branch push prompt")
+    ver.add_argument("--dry-run", action="store_true", help="Show snapshot-branch push actions without doing them")
     ver.set_defaults(func=cmd_verify_pins)
 
     args = ap.parse_args()
