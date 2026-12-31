@@ -32,7 +32,8 @@ static snapshot **or** when it is ahead of the last pushed remote branch.
 A local snapshot regen can pin unpushed HEADs, so the remote tip is what
 shows leftover work such as `device/generic/x86_64_tablet` being ahead of
 `ghub/xylobium-x86`. Use `--fetch` to refresh those remote-tracking refs
-first.
+first. Flagged checkouts print every git remote name and URL, plus the
+remote/branch `--push` would use.
 
 ```bash
 vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift

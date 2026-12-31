@@ -108,6 +108,13 @@ else
         fail "drift output missing DRIFT/NEEDS_PUSH"
         cat "$WORK/drift.log"
     fi
+    origin_url="$(git -C "$WORK/workspace/packages/apps/Demo" config --get remote.origin.url)"
+    if grep -Fq "remote origin  ${origin_url}" "$WORK/drift.log" && grep -Fq -- "-> origin ${origin_url} main" "$WORK/drift.log"; then
+        pass "drifted checkout report spells out remote name and URL"
+    else
+        fail "drift output missing remote name/URL"
+        cat "$WORK/drift.log"
+    fi
     if grep -q 'AHEAD' "$WORK/drift.log" && grep -q 'ahead=1' "$WORK/drift.log"; then
         pass "drifted checkout is reported as ahead of the remote"
     else

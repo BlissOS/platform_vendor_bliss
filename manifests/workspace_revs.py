@@ -472,6 +472,42 @@ def is_local_url(url: str) -> bool:
     return False
 
 
+def remote_url_for(path: Path, name: str) -> str:
+    if not name:
+        return ""
+    rc, url = git(path, "config", "--get", f"remote.{name}.url")
+    return url if rc == 0 and url else ""
+
+
+def listed_remotes(path: Path) -> list[dict[str, str]]:
+    """Every configured remote as {name, url}, including filesystem clones."""
+    rc, remotes = git(path, "remote")
+    if rc != 0:
+        return []
+    out: list[dict[str, str]] = []
+    for name in remotes.splitlines():
+        name = name.strip()
+        if not name:
+            continue
+        out.append({"name": name, "url": remote_url_for(path, name)})
+    return out
+
+
+def print_listed_remotes(remotes: list[dict[str, str]]) -> None:
+    for remote in remotes:
+        name = remote.get("name") or ""
+        url = remote.get("url") or ""
+        if name and url:
+            print(f"           remote {name}  {url}")
+        elif name:
+            print(f"           remote {name}")
+
+
+def format_remote_target(name: str, url: str, branch: str) -> str:
+    parts = [part for part in (name, url, branch) if part]
+    return " ".join(parts) if parts else "(no remote)"
+
+
 def network_remote_names(path: Path) -> list[str]:
     rc, remotes = git(path, "remote")
     names = [line.strip() for line in remotes.splitlines() if line.strip()]
@@ -479,8 +515,8 @@ def network_remote_names(path: Path) -> list[str]:
         return []
     out: list[str] = []
     for name in names:
-        rc_url, url = git(path, "config", "--get", f"remote.{name}.url")
-        if rc_url == 0 and url and not is_local_url(url):
+        url = remote_url_for(path, name)
+        if url and not is_local_url(url):
             out.append(name)
     return out
 
@@ -613,17 +649,21 @@ def inspect_snapshot_checkout(
     elif remotes:
         published = head_is_on_network_remote(abs_path, remotes)
     remote, branch = choose_push_target(abs_path, snap)
+    remotes = listed_remotes(abs_path)
     return {
         "have": have if rc == 0 else "",
         "published": published,
         "dirty": checkout_is_dirty(abs_path),
         "remote": remote,
+        "remote_url": remote_url_for(abs_path, remote),
         "branch": branch,
         "remote_ref": remote_ref,
         "remote_sha": remote_sha,
         "ahead": ahead,
         "behind": behind,
         "needs_push": (ahead > 0) or (not published),
+        "remotes": remotes,
+        "snapshot_remote": (snap or {}).get("remote") or "",
     }
 
 
@@ -637,11 +677,13 @@ def inspect_tree_repo(path: Path, label: str, *, fetch: bool) -> dict[str, Any]:
         "missing": False,
         "fetch_failed": False,
         "detail": "",
+        "remotes": [],
     }
     if not is_git(path):
         result["missing"] = True
         result["detail"] = "not a git checkout"
         return result
+    result["remotes"] = listed_remotes(path)
     rc, dirty_out = git(path, "status", "--porcelain")
     if rc == 0 and dirty_out:
         result["dirty"] = True
@@ -806,10 +848,12 @@ def cmd_tree_sync(args: argparse.Namespace) -> int:
             flags.append("LOCAL_REMOTE")
         if flags:
             print(f"[{'+'.join(flags)}] {label}")
+            print_listed_remotes(item.get("remotes") or [])
             if item.get("detail"):
                 print(f"           {item['detail']}")
         elif args.verbose:
             print(f"[OK]       {label}")
+            print_listed_remotes(item.get("remotes") or [])
 
     print("")
     print(
@@ -1033,15 +1077,21 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
             flags.append("NEEDS_PUSH")
         print(f"[{'+'.join(flags)}] {path}")
         print(f"           snapshot {want[:12]}  checkout {have[:12]}")
+        if info.get("snapshot_remote"):
+            print(f"           snapshot remote {info['snapshot_remote']}")
+        print_listed_remotes(info.get("remotes") or [])
         if info["remote_ref"]:
             print(
-                f"           remote {info['remote_ref']} {info['remote_sha'][:12]}  "
+                f"           compared {info['remote_ref']} {info['remote_sha'][:12]}  "
                 f"ahead={info['ahead']} behind={info['behind']}"
             )
         elif info["needs_push"]:
             print("           remote tip unknown; HEAD is not on a network remote")
         if info["remote"] and info["branch"]:
-            print(f"           push {info['remote']} HEAD:refs/heads/{info['branch']}")
+            target = format_remote_target(
+                info["remote"], info.get("remote_url") or "", f"HEAD:refs/heads/{info['branch']}"
+            )
+            print(f"           push {target}")
 
     living = set(manifest_project_paths(workspace))
     for path in sorted(living - set(pinned)):
@@ -1081,8 +1131,12 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
         print(f"[{'+'.join(flags)}] {path} (checked out, not in the static snapshot)")
         if have:
             print(f"           checkout {have[:12]}")
+        print_listed_remotes(info.get("remotes") or [])
         if remote and branch:
-            print(f"           push {remote} HEAD:refs/heads/{branch}")
+            target = format_remote_target(
+                remote, info.get("remote_url") or "", f"HEAD:refs/heads/{branch}"
+            )
+            print(f"           push {target}")
 
     print("")
     needs_push = [item for item in drifted if item.get("needs_push") or not item["published"]]
@@ -1101,7 +1155,10 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
     if needs_push:
         print("repos with work to push:")
         for item in needs_push:
-            print(f"  - {item['path']}  {item['have'][:12]}  -> {item['remote']} {item['branch']}")
+            print(
+                f"  - {item['path']}  {item['have'][:12]}  -> "
+                f"{format_remote_target(item.get('remote') or '', item.get('remote_url') or '', item.get('branch') or '')}"
+            )
 
     rc = 2
     pushed_ok = False
@@ -1128,7 +1185,10 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
                     item["abs"], item["remote"], item["branch"], dry_run=args.dry_run
                 )
                 label = "DRY-RUN" if args.dry_run else ("PUSHED" if ok else "PUSH_FAIL")
-                print(f"[{label}] {item['path']}")
+                print(
+                    f"[{label}] {item['path']}  "
+                    f"{format_remote_target(item.get('remote') or '', item.get('remote_url') or '', item.get('branch') or '')}"
+                )
                 if detail:
                     for line in detail.splitlines()[-4:]:
                         print(f"         {line}")

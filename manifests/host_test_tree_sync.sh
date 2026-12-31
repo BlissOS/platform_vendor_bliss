@@ -89,6 +89,13 @@ else
         fail "unpushed output missing UNPUSHED"
         cat "$WORK/unpushed.log"
     fi
+    origin_url="$(git -C "$WORK/workspace/packages/apps/Demo" config --get remote.origin.url)"
+    if grep -Fq "remote origin  ${origin_url}" "$WORK/unpushed.log"; then
+        pass "unpushed report spells out remote name and URL"
+    else
+        fail "unpushed output missing remote name/URL"
+        cat "$WORK/unpushed.log"
+    fi
 fi
 
 # Filesystem remote only: HEAD is on that local origin, but it is not a publish remote.
