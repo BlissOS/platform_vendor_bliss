@@ -10,11 +10,17 @@
 #   manifests/check-workspace-drift.sh --tree-only
 #   manifests/check-workspace-drift.sh --tree-sync
 #   manifests/check-workspace-drift.sh --tree-sync --fetch
+#   manifests/check-workspace-drift.sh --snapshot-drift
+#   manifests/check-workspace-drift.sh --snapshot-drift --push
+#   manifests/check-workspace-drift.sh --snapshot-drift --push --yes --regen
 #
 # Exit 2 if any path drifted or is missing vs the snapshot(s).
 # --tree-sync exits 2 when a repo checkout has uncommitted changes or a HEAD
 # that is not on a network remote. Local filesystem remotes are reported as
 # LOCAL_REMOTE; confirm those SHAs with verify-snapshot-pins.sh.
+# --snapshot-drift lists manifest projects whose checkout is not the last
+# static snapshot revision. --push offers to publish that list, then offers
+# to regenerate the snapshot.
 set -euo pipefail
 
 VENDOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

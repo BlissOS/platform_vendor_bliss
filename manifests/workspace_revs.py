@@ -16,6 +16,7 @@ Usage (prefer the thin shell wrappers):
   manifests/record-workspace-revs.sh [--label NAME] [--note TEXT] [--skip-tree]
   manifests/check-workspace-drift.sh [--push-review]
   manifests/check-workspace-drift.sh --tree-sync [--fetch]
+  manifests/check-workspace-drift.sh --snapshot-drift [--push] [--regen]
   manifests/verify-snapshot-pins.sh [snapshot.xml]
 """
 
@@ -409,8 +410,12 @@ def check_one_snapshot(
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    if getattr(args, "snapshot_drift", False):
+        return cmd_snapshot_drift(args)
     if args.tree_sync:
-        return cmd_tree_sync(args)
+        rc = cmd_tree_sync(args)
+        drift_rc = cmd_snapshot_drift(args)
+        return max(rc, drift_rc)
     vendor = Path(args.vendor).resolve()
     workspace = Path(args.workspace).resolve() if args.workspace else None
     vendor_snap = Path(args.snapshot).resolve() if args.snapshot else vendor / DEFAULT_VENDOR_REL
@@ -756,6 +761,309 @@ def cmd_tree_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def strip_ref(ref: str) -> str:
+    ref = (ref or "").strip()
+    for prefix in ("refs/heads/", "refs/tags/"):
+        if ref.startswith(prefix):
+            return ref[len(prefix) :]
+    return ref
+
+
+def latest_static_manifest(workspace: Path) -> Path | None:
+    snap_dir = workspace / ".repo" / "manifests" / "android-x86" / "snapshots"
+    if not snap_dir.is_dir():
+        return None
+    snaps = sorted(snap_dir.glob("xylobium-x86-*.xml"))
+    return snaps[-1] if snaps else None
+
+
+def load_static_projects(snapshot: Path) -> dict[str, dict[str, str]]:
+    root = flatten_includes(snapshot)
+    projects: dict[str, dict[str, str]] = {}
+    for el in root:
+        if el.tag != "project":
+            continue
+        path = (el.get("path") or el.get("name") or "").strip()
+        if not path:
+            continue
+        projects[path] = {
+            "path": path,
+            "name": el.get("name") or "",
+            "revision": el.get("revision") or "",
+            "remote": el.get("remote") or "",
+            "upstream": strip_ref(el.get("upstream") or ""),
+            "dest_branch": strip_ref(el.get("dest-branch") or el.get("upstream") or ""),
+        }
+    return projects
+
+
+def checkout_is_dirty(path: Path) -> bool:
+    rc, out = git(path, "status", "--porcelain")
+    return rc == 0 and bool(out)
+
+
+def choose_push_target(path: Path, snap: dict[str, str] | None) -> tuple[str, str]:
+    """Return (remote, branch) for a non-forced push of HEAD."""
+    branch = ""
+    rc, cur = git(path, "rev-parse", "--abbrev-ref", "HEAD")
+    if rc == 0 and cur and cur != "HEAD":
+        branch = cur
+    if not branch and snap:
+        branch = snap.get("dest_branch") or snap.get("upstream") or ""
+    if not branch:
+        branch = "HEAD"
+
+    remote = ""
+    if branch and branch != "HEAD":
+        rc_r, tracked = git(path, "config", "--get", f"branch.{branch}.remote")
+        if rc_r == 0 and tracked:
+            remote = tracked
+    if not remote and snap and snap.get("remote"):
+        rc_remotes, names = git(path, "remote")
+        if rc_remotes == 0 and snap["remote"] in names.splitlines():
+            remote = snap["remote"]
+    if not remote:
+        network = network_remote_names(path)
+        for candidate in ("blissos", "origin", "ghub", "bos", "bass-core"):
+            if candidate in network:
+                remote = candidate
+                break
+        if not remote and network:
+            remote = network[0]
+    return remote, branch
+
+
+def confirm(prompt: str, *, assume_yes: bool) -> bool:
+    if assume_yes:
+        print(f"{prompt} yes (--yes)")
+        return True
+    if not sys.stdin.isatty():
+        print(f"{prompt} skipped (not a terminal; pass --yes)")
+        return False
+    try:
+        answer = input(f"{prompt} [y/N] ").strip()
+    except EOFError:
+        return False
+    return answer.lower() in ("y", "yes")
+
+
+def git_push(path: Path, remote: str, branch: str, *, dry_run: bool) -> tuple[bool, str]:
+    dest = f"HEAD:refs/heads/{branch}" if branch and branch != "HEAD" else "HEAD"
+    cmd = ["git", "-C", str(path), "push", remote, dest]
+    if dry_run:
+        return True, " ".join(cmd)
+    env = os.environ.copy()
+    proc = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    return proc.returncode == 0, out
+
+
+def regen_static_manifest(vendor: Path, workspace: Path) -> tuple[bool, str]:
+    script = vendor / "manifests" / "update-snapshot.sh"
+    env = os.environ.copy()
+    env["BLISS_WORKSPACE_DIR"] = str(workspace)
+    proc = subprocess.run(
+        ["bash", str(script)],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    return proc.returncode == 0, out
+
+
+def cmd_snapshot_drift(args: argparse.Namespace) -> int:
+    vendor = Path(args.vendor).resolve()
+    workspace = Path(args.workspace).resolve() if args.workspace else None
+    if not workspace or not (workspace / ".repo").is_dir():
+        die(f"workspace is not a repo tree: {workspace}")
+
+    snapshot = Path(args.static_manifest).resolve() if getattr(args, "static_manifest", "") else None
+    if snapshot is None:
+        snapshot = latest_static_manifest(workspace)
+    if snapshot is None or not snapshot.is_file():
+        if getattr(args, "snapshot_drift", False) or getattr(args, "static_manifest", ""):
+            die("no static snapshot found; run manifests/update-snapshot.sh first")
+        print("[SKIP] no static snapshot yet (run manifests/update-snapshot.sh)")
+        return 0
+
+    pinned = load_static_projects(snapshot)
+    print("=== snapshot drift: checkouts that moved since the last static manifest")
+    print(f"snapshot: {snapshot}")
+    print(f"pinned projects: {len(pinned)}")
+    print("")
+
+    drifted: list[dict[str, Any]] = []
+    missing: list[str] = []
+    new_paths: list[str] = []
+
+    for path, snap in sorted(pinned.items()):
+        abs_path = workspace / path
+        if not is_git(abs_path):
+            missing.append(path)
+            print(f"[MISSING] {path}")
+            continue
+        rc, have = git(abs_path, "rev-parse", "HEAD")
+        if rc != 0 or not have:
+            missing.append(path)
+            print(f"[MISSING] {path}")
+            continue
+        want = snap.get("revision") or ""
+        if have == want:
+            if args.verbose:
+                print(f"[OK]      {path} {have[:12]}")
+            continue
+        remotes = network_remote_names(abs_path)
+        published = bool(remotes) and head_is_on_network_remote(abs_path, remotes)
+        dirty = checkout_is_dirty(abs_path)
+        remote, branch = choose_push_target(abs_path, snap)
+        item = {
+            "path": path,
+            "abs": abs_path,
+            "want": want,
+            "have": have,
+            "published": published,
+            "dirty": dirty,
+            "remote": remote,
+            "branch": branch,
+        }
+        drifted.append(item)
+        flags = ["DRIFT"]
+        if dirty:
+            flags.append("DIRTY")
+        if published:
+            flags.append("ON_REMOTE")
+        else:
+            flags.append("NEEDS_PUSH")
+        print(f"[{'+'.join(flags)}] {path}")
+        print(f"           snapshot {want[:12]}  checkout {have[:12]}")
+        if remote and branch:
+            print(f"           push {remote} HEAD:refs/heads/{branch}")
+
+    living = set(manifest_project_paths(workspace))
+    for path in sorted(living - set(pinned)):
+        # Living manifests list groups this x86 checkout never syncs
+        # (darwin prebuilts, unused Lineage extras). Only report a new
+        # project when the checkout is actually present.
+        if not (workspace / path).exists():
+            continue
+        new_paths.append(path)
+        abs_path = workspace / path
+        published = False
+        dirty = False
+        remote = branch = ""
+        have = ""
+        if is_git(abs_path):
+            rc, have = git(abs_path, "rev-parse", "HEAD")
+            remotes = network_remote_names(abs_path)
+            published = bool(remotes) and head_is_on_network_remote(abs_path, remotes)
+            dirty = checkout_is_dirty(abs_path)
+            remote, branch = choose_push_target(abs_path, None)
+            drifted.append(
+                {
+                    "path": path,
+                    "abs": abs_path,
+                    "want": "",
+                    "have": have if rc == 0 else "",
+                    "published": published,
+                    "dirty": dirty,
+                    "remote": remote,
+                    "branch": branch,
+                }
+            )
+        flags = ["NEW"]
+        if dirty:
+            flags.append("DIRTY")
+        if is_git(abs_path):
+            flags.append("ON_REMOTE" if published else "NEEDS_PUSH")
+        print(f"[{'+'.join(flags)}] {path} (checked out, not in the static snapshot)")
+        if have:
+            print(f"           checkout {have[:12]}")
+        if remote and branch:
+            print(f"           push {remote} HEAD:refs/heads/{branch}")
+
+    print("")
+    needs_push = [item for item in drifted if not item["published"]]
+    on_remote = [item for item in drifted if item["published"]]
+    print(
+        f"summary: drifted={len([i for i in drifted if i['want']])} needs_push={len(needs_push)} "
+        f"on_remote={len(on_remote)} missing={len(missing)} new={len(new_paths)}"
+    )
+
+    if not drifted and not missing and not new_paths:
+        print("summary: every snapshot project matches the current checkout")
+        return 0
+
+    if needs_push:
+        print("repos with work to push:")
+        for item in needs_push:
+            print(f"  - {item['path']}  {item['have'][:12]}  -> {item['remote']} {item['branch']}")
+
+    rc = 2
+    pushed_ok = False
+    if getattr(args, "push", False) and needs_push:
+        dirty_block = [item["path"] for item in needs_push if item["dirty"]]
+        no_remote = [item["path"] for item in needs_push if not item["remote"] or item["branch"] == "HEAD"]
+        pushable = [
+            item
+            for item in needs_push
+            if not item["dirty"] and item["remote"] and item["branch"] != "HEAD"
+        ]
+        if dirty_block:
+            print("skip dirty checkouts until they are committed:")
+            for path in dirty_block:
+                print(f"  - {path}")
+        if no_remote:
+            print("skip checkouts with no network remote/branch:")
+            for path in no_remote:
+                print(f"  - {path}")
+        if pushable and confirm(f"Push {len(pushable)} drifted repo(s)?", assume_yes=args.yes):
+            failed = 0
+            for item in pushable:
+                ok, detail = git_push(
+                    item["abs"], item["remote"], item["branch"], dry_run=args.dry_run
+                )
+                label = "DRY-RUN" if args.dry_run else ("PUSHED" if ok else "PUSH_FAIL")
+                print(f"[{label}] {item['path']}")
+                if detail:
+                    for line in detail.splitlines()[-4:]:
+                        print(f"         {line}")
+                if not ok:
+                    failed += 1
+            pushed_ok = failed == 0
+            if failed:
+                print(f"summary: {failed} push(es) failed")
+                return 2
+        elif pushable:
+            print("push skipped")
+    elif needs_push and not getattr(args, "push", False):
+        print("re-run with --push to offer pushing this list")
+
+    want_regen = getattr(args, "regen", False) or (
+        getattr(args, "push", False) and pushed_ok and not getattr(args, "no_regen", False)
+    )
+    if (drifted or new_paths) and (want_regen or getattr(args, "push", False)):
+        should_regen = want_regen
+        if getattr(args, "push", False) and not getattr(args, "regen", False) and not getattr(args, "no_regen", False):
+            should_regen = pushed_ok and confirm(
+                "Regenerate the static snapshot from the current checkouts?",
+                assume_yes=args.yes,
+            )
+        if should_regen:
+            if args.dry_run:
+                print("[DRY-RUN] manifests/update-snapshot.sh")
+            else:
+                ok, detail = regen_static_manifest(vendor, workspace)
+                print(detail)
+                if not ok:
+                    print("summary: snapshot regen failed")
+                    return 2
+                print("summary: static snapshot regenerated")
+                rc = 0 if not missing else 2
+    return rc
+
+
 def parse_xml(path: Path) -> ET.Element:
     try:
         return ET.parse(path).getroot()
@@ -952,6 +1260,33 @@ def main() -> int:
         "--fail-local-remote",
         action="store_true",
         help="With --tree-sync, fail when a checkout only has filesystem remotes",
+    )
+    chk.add_argument(
+        "--snapshot-drift",
+        action="store_true",
+        help="List manifest projects whose checkout differs from the last static snapshot",
+    )
+    chk.add_argument(
+        "--static-manifest",
+        default="",
+        help="Static snapshot XML to compare against (default: newest xylobium-x86-*.xml)",
+    )
+    chk.add_argument(
+        "--push",
+        action="store_true",
+        help="With --snapshot-drift or --tree-sync, offer to push drifted repos that are not on a remote",
+    )
+    chk.add_argument("--yes", action="store_true", help="Accept push/regen prompts")
+    chk.add_argument("--dry-run", action="store_true", help="Show push/regen actions without doing them")
+    chk.add_argument(
+        "--regen",
+        action="store_true",
+        help="Regenerate the static snapshot after the drift report",
+    )
+    chk.add_argument(
+        "--no-regen",
+        action="store_true",
+        help="After a successful --push, do not offer to regenerate the snapshot",
     )
     chk.add_argument("--jobs", "-j", type=int, default=8)
     chk.add_argument("--verbose", "-v", action="store_true")

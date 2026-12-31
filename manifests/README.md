@@ -16,13 +16,31 @@ From `aosptree/`:
 vendor/bliss/manifests/check-workspace-drift.sh --tree-sync
 # optional: refresh network remotes first
 vendor/bliss/manifests/check-workspace-drift.sh --tree-sync --fetch
+# drifted vs last static snapshot, then offer push + regen
+vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift --push
 ```
 
 `--tree-sync` walks every `repo` project plus `.repo/manifests`. A checkout is
 `UNPUSHED` when HEAD is neither a network/`m/` remote tip nor an ancestor of
 one. Use `--fetch` first when tracking refs may be stale. Filesystem remotes
 (for example a clone from another local tree) are reported as `LOCAL_REMOTE`;
-confirm those SHAs with `verify-snapshot-pins.sh`.
+confirm those SHAs with `verify-snapshot-pins.sh`. `--tree-sync` also compares
+each checkout to the last static snapshot.
+
+Repos that are still on the living manifest but checked out at a different
+revision than `android-x86/snapshots/xylobium-x86-*.xml` are the work that
+still needs a push or a snapshot refresh:
+
+```bash
+vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift
+vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift --push
+# non-interactive:
+vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift --push --yes --regen
+```
+
+`--push` lists those drifted repos, asks before publishing them, then asks
+before regenerating the static snapshot. Use `--dry-run` to print the push
+commands only. Dirty checkouts are skipped until they are committed.
 
 Find git dirs that `repo` does not know about:
 
