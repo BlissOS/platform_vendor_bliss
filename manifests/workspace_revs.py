@@ -581,11 +581,11 @@ def is_writable_org(owner: str) -> bool:
 def is_readonly_remote(name: str = "", url: str = "") -> bool:
     """True when this remote must not receive Bliss OS pushes.
 
-    Writable GitHub orgs come from publish-policy.json. bass-core /
-    los-tv-x86 remotes are forked into BlissOS rather than pushed
-    upstream. Local fixture remotes with no GitHub owner stay writable
+    Writable GitHub orgs come from publish-policy.json. BlissOS-private,
+    bass-core / los-tv-x86, and other fetch-only remotes are not push
+    targets. Local fixture remotes with no GitHub owner stay writable
     unless the remote name itself is a known fetch-only remote such as
-    BlissRoms.
+    BlissRoms or bos-private.
     """
     if name in READONLY_REMOTE_NAMES:
         return True
@@ -952,6 +952,15 @@ def network_remote_names(path: Path) -> list[str]:
     return out
 
 
+def writable_network_remote_names(path: Path) -> list[str]:
+    """Network remotes that may receive Bliss OS pushes."""
+    return [
+        name
+        for name in network_remote_names(path)
+        if not is_readonly_remote(name, remote_url_for(path, name))
+    ]
+
+
 def fetch_network_remotes(path: Path) -> tuple[bool, str]:
     names = network_remote_names(path)
     if not names:
@@ -1089,7 +1098,7 @@ def inspect_snapshot_checkout(
     elif ahead == 0 and remote_sha:
         published = True
     elif remotes:
-        published = head_is_on_network_remote(abs_path, remotes)
+        published = head_is_on_network_remote(abs_path, writable_network_remote_names(abs_path))
     elif clone_url and have and not is_local_url(clone_url):
         published = sha_is_remote_tip(clone_url, have)
     needs_push = (ahead > 0) or (not published)
@@ -1187,6 +1196,7 @@ def inspect_tree_repo(path: Path, label: str, *, fetch: bool) -> dict[str, Any]:
         result["detail"] = detail
 
     network = network_remote_names(path)
+    writable = writable_network_remote_names(path)
     if fetch and network:
         ok, err = fetch_network_remotes(path)
         if not ok:
@@ -1207,11 +1217,11 @@ def inspect_tree_repo(path: Path, label: str, *, fetch: bool) -> dict[str, Any]:
         result["detail"] = (result["detail"] + "; " if result["detail"] else "") + note
         return result
 
-    if not head_is_on_network_remote(path, network):
+    if not head_is_on_network_remote(path, writable):
         result["unpushed"] = True
         rc_head, head = git(path, "rev-parse", "--short=12", "HEAD")
         head_txt = head if rc_head == 0 else "HEAD"
-        remotes = ",".join(network)
+        remotes = ",".join(writable or network)
         note = f"{head_txt} is not on {remotes}"
         result["detail"] = (result["detail"] + "; " if result["detail"] else "") + note
     return result
@@ -1467,14 +1477,18 @@ def choose_push_target(path: Path, snap: dict[str, str] | None) -> tuple[str, st
         remote = prefer_ssh_remote_name(path, remote)
         if is_readonly_remote(remote, remote_url_for(path, remote)):
             ssh_alt = ""
+            https_alt = ""
             for item in listed_remotes(path):
                 name = item.get("name") or ""
                 url = item.get("url") or ""
-                if name != remote and is_ssh_url(url) and not is_readonly_remote(name, url):
+                if not name or name == remote or is_readonly_remote(name, url):
+                    continue
+                if is_ssh_url(url):
                     ssh_alt = name
                     break
-            if ssh_alt:
-                remote = ssh_alt
+                if not https_alt:
+                    https_alt = name
+            remote = ssh_alt or https_alt or remote
     return remote, branch
 
 

@@ -279,10 +279,14 @@ assert not w.is_readonly_remote(
     "ghub", "https://github.com/Ananda-Aropa/bootable_aaropa"
 )
 assert w.is_readonly_remote("BlissRoms", "ssh://git@github.com/BlissRoms/platform_demo")
+assert not w.is_writable_org("BlissOS-private")
+assert w.is_readonly_remote(
+    "bos-private", "ssh://git@github.com/BlissOS-private/platform_vendor_bliss"
+)
 print("default policy allows Ananda-Aropa and refuses BlissRoms")
 PY
 if [ $? -eq 0 ] && grep -q 'default policy allows Ananda-Aropa' "$WORK/policy.log"; then
-    pass "publish-policy.json treats Ananda-Aropa as writable"
+    pass "publish-policy.json treats Ananda-Aropa as writable and BlissOS-private as fetch-only"
 else
     fail "default publish policy did not allow Ananda-Aropa"
     cat "$WORK/policy.log"
@@ -319,6 +323,65 @@ if [ $? -eq 0 ] && grep -q 'override policy treats Ananda-Aropa as fetch-only' "
 else
     fail "publish policy override did not make Ananda-Aropa readonly"
     cat "$WORK/policy-override.log"
+fi
+
+# A checkout that also has bos-private must publish to the public BlissOS remote.
+mkdir -p "$WORK/private" "$WORK/workspace/vendor/bliss"
+git init -q --bare "$WORK/remotes/platform_vendor_bliss.git"
+git init -q --bare "$WORK/private/platform_vendor_bliss.git"
+rm -rf "$WORK/workspace/packages/apps/Demo"
+git init -q "$WORK/workspace/vendor/bliss"
+git_id "$WORK/workspace/vendor/bliss"
+echo seed > "$WORK/workspace/vendor/bliss/README"
+git -C "$WORK/workspace/vendor/bliss" add README
+git -C "$WORK/workspace/vendor/bliss" commit -q -m "seed"
+git -C "$WORK/workspace/vendor/bliss" branch -M xylobium-x86
+git -C "$WORK/workspace/vendor/bliss" remote add bos "$WORK/remotes/platform_vendor_bliss.git"
+git -C "$WORK/workspace/vendor/bliss" remote add bos-private "$WORK/private/platform_vendor_bliss.git"
+git -C "$WORK/workspace/vendor/bliss" push -q -u bos HEAD
+git -C "$WORK/workspace/vendor/bliss" commit -q --allow-empty -m "public work"
+git -C "$WORK/workspace/vendor/bliss" push -q bos-private HEAD
+private_head="$(git -C "$WORK/workspace/vendor/bliss" rev-parse HEAD)"
+cat > "$WORK/bin/repo" <<'EOF'
+#!/bin/bash
+if [ "$1" = "list" ]; then
+    echo "vendor/bliss"
+    exit 0
+fi
+echo "unexpected repo $*" >&2
+exit 1
+EOF
+chmod +x "$WORK/bin/repo"
+cat > "$WORK/workspace/.repo/manifests/android-x86/snapshots/xylobium-x86-fixture.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="bos" fetch="${WORK}/remotes"/>
+  <project path="vendor/bliss" name="platform_vendor_bliss" remote="bos" revision="${private_head}" dest-branch="xylobium-x86" upstream="xylobium-x86"/>
+</manifest>
+EOF
+if run_check >"$WORK/private.log" 2>&1; then
+    fail "checkout pushed only to bos-private should still need a public push"
+    cat "$WORK/private.log"
+else
+    if grep -q 'NEEDS_PUSH' "$WORK/private.log" && grep -q 'vendor/bliss' "$WORK/private.log"; then
+        pass "HEAD present only on bos-private is still labeled NEEDS_PUSH"
+    else
+        fail "bos-private-only checkout missing NEEDS_PUSH"
+        cat "$WORK/private.log"
+    fi
+    if grep -q 'bos-private' "$WORK/private.log" && grep -Eq 'push bos-private|-> bos-private' "$WORK/private.log"; then
+        fail "drift output still proposes a BlissOS-private push"
+        cat "$WORK/private.log"
+    else
+        pass "drift output does not propose pushing to bos-private"
+    fi
+    if grep -q -- "-> bos ${WORK}/remotes/platform_vendor_bliss.git xylobium-x86" "$WORK/private.log" \
+        || grep -q "push bos ${WORK}/remotes/platform_vendor_bliss.git" "$WORK/private.log"; then
+        pass "bos-private checkout retargets the push to the public bos remote"
+    else
+        fail "bos-private checkout did not target the public bos remote"
+        cat "$WORK/private.log"
+    fi
 fi
 
 if [ "$FAIL" -ne 0 ]; then

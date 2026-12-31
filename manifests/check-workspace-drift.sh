@@ -24,7 +24,7 @@
 # branch. --push offers to publish that list, then offers to regenerate the
 # snapshot. Use --fetch to update remote-tracking refs first.
 # Writable publish orgs are listed in manifests/publish-policy.json.
-# Defaults: BlissOS, BlissOS-private, android-generic, Ananda-Aropa.
+# Defaults: BlissOS, android-generic, Ananda-Aropa. BlissOS-private is fetch-only.
 # --prepare retargets BlissRoms, Waydroid, bass-core, and other upstream
 # checkouts to BlissOS forks, creates an SSH push remote when only HTTPS exists,
 # unshallows history, and can --fork a missing BlissOS repo.

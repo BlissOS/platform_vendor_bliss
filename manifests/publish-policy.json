@@ -1,7 +1,6 @@
 {
   "writable_github_orgs": [
     "BlissOS",
-    "BlissOS-private",
     "android-generic",
     "Ananda-Aropa"
   ],
@@ -10,11 +9,14 @@
     "BlissRoms-GitLab",
     "BlissRoms-Devices",
     "bass-core",
-    "los-tv-x86"
+    "los-tv-x86",
+    "bos-private"
   ],
   "readonly_url_markers": [
     "github.com/blissroms/",
     "github.com:blissroms/",
+    "github.com/blissos-private/",
+    "github.com:blissos-private/",
     "github.com/projectceladon/",
     "github.com:projectceladon/",
     "github.com/waydroid/",
