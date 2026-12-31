@@ -65,8 +65,10 @@ vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift --push --yes --
 ```
 
 `--prepare` adds the missing remotes and history. `--fork` creates a
-missing BlissOS repository. `--push` lists drifted repos, refuses
-non-BlissOS and still-shallow checkouts, asks before publishing,
+missing BlissOS repository. A local `bos` remote is not enough: the
+GitHub repo must exist before `--push`. `--push` lists drifted repos,
+refuses missing, non-writable, and still-shallow checkouts, asks before
+publishing,
 then asks before regenerating the static snapshot. Use `--dry-run` to
 print the commands only. Dirty checkouts are skipped until they are
 committed. After the BlissOS `xylobium-x86` branches exist, retarget the

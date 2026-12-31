@@ -101,6 +101,31 @@ else
     fi
 fi
 
+# A leftover bos remote must not hide a missing BlissOS destination.
+git -C "$WORK/workspace/packages/apps/Demo" remote add bos "$WORK/blissos/platform_demo"
+if run_check >"$WORK/stale-bos.log" 2>&1; then
+    fail "stale bos remote should still fail --snapshot-drift"
+else
+    if grep -q 'NEEDS_FORK' "$WORK/stale-bos.log"; then
+        pass "local bos remote does not hide a missing BlissOS repo"
+    else
+        fail "stale bos remote was treated as an existing BlissOS repo"
+        cat "$WORK/stale-bos.log"
+    fi
+fi
+if run_check --push --yes --no-regen >"$WORK/stale-push.log" 2>&1; then
+    fail "push should refuse a missing BlissOS destination"
+else
+    if grep -q 'needs fork\|missing publish\|publish remote missing\|cannot read' "$WORK/stale-push.log" \
+        && ! grep -q 'PUSH_FAIL' "$WORK/stale-push.log"; then
+        pass "--push refuses a missing BlissOS repo instead of failing the git push"
+    else
+        fail "--push did not refuse the missing BlissOS destination"
+        cat "$WORK/stale-push.log"
+    fi
+fi
+git -C "$WORK/workspace/packages/apps/Demo" remote remove bos
+
 if run_check --prepare --fork --yes --dry-run >"$WORK/prepare-dry.log" 2>&1; then
     :
 fi

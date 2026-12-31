@@ -699,6 +699,9 @@ def github_repo_exists(owner: str, repo: str) -> bool:
         return exists
     rc, out, _ = run(["gh", "api", f"repos/{owner}/{repo}", "--jq", ".name"])
     exists = rc == 0 and bool(out)
+    if not exists:
+        rc_ls, out_ls, _ = run(["git", "ls-remote", github_ssh_url(owner, repo), "HEAD"])
+        exists = rc_ls == 0 and bool(out_ls)
     _GH_EXISTS[key] = exists
     return exists
 
@@ -862,7 +865,9 @@ def plan_publish(
                     existing = candidate
                     break
         publish_remote = existing or "bos"
-        repo_exists = bool(existing) or github_repo_exists(owner, repo)
+        # A local bos remote is not proof the GitHub repo exists. --prepare
+        # can add that remote before --fork creates the destination.
+        repo_exists = github_repo_exists(owner, repo)
         if not repo_exists:
             needs_fork = True
         elif not github_branch_exists(owner, repo, BLISSOS_BRANCH) and not remote_has_branch(
@@ -1577,7 +1582,26 @@ def fork_publish_repo(item: dict[str, Any], *, dry_run: bool) -> tuple[bool, str
     rc, out, err = run(cmd)
     _GH_EXISTS.pop(f"{owner}/{repo}", None)
     _GH_BRANCH.clear()
-    return rc == 0, (out or err)
+    if rc == 0 or github_repo_exists(owner, repo):
+        return True, (out or err or f"forked {source} -> {owner}/{repo}")
+    return False, (out or err or f"fork failed for {source}")
+
+
+def publish_remote_ready(item: dict[str, Any]) -> tuple[bool, str]:
+    """True when the planned publish destination can actually be read."""
+    owner = item.get("publish_owner") or ""
+    repo = item.get("publish_repo") or ""
+    url = item.get("publish_url") or item.get("remote_url") or ""
+    if owner and repo and not github_repo_exists(owner, repo) and not local_bare_or_dir(url):
+        return False, f"missing publish repo {owner}/{repo}"
+    if url:
+        path = local_bare_or_dir(url)
+        if path is not None and not path.exists():
+            return False, f"missing publish remote {url}"
+        rc, out, err = run(["git", "ls-remote", url, "HEAD"])
+        if rc != 0:
+            return False, (err or out or f"cannot read {url}")[:200]
+    return True, ""
 
 
 def prepare_publish_item(
@@ -1600,7 +1624,15 @@ def prepare_publish_item(
         if added and not dry_run:
             run_git(path, "fetch", "--prune", remote_name, dry_run=False)
 
-    if item.get("needs_fork"):
+    owner = item.get("publish_owner") or ""
+    repo = item.get("publish_repo") or ""
+    missing_repo = bool(
+        (item.get("needs_fork") or item.get("needs_retarget"))
+        and owner == BLISSOS_ORG
+        and repo
+        and not github_repo_exists(owner, repo)
+    )
+    if item.get("needs_fork") or missing_repo:
         if not do_fork:
             notes.append("NEEDS_FORK; re-run with --fork to create the writable repo")
             ok = False
@@ -1608,6 +1640,11 @@ def prepare_publish_item(
             forked, detail = fork_publish_repo(item, dry_run=dry_run)
             notes.append(detail)
             ok = ok and forked
+            if forked and not dry_run:
+                _GH_EXISTS.pop(f"{owner}/{repo}", None)
+                if owner and repo and not github_repo_exists(owner, repo):
+                    notes.append(f"fork finished but {owner}/{repo} is still missing")
+                    ok = False
 
     publish_url = item.get("ssh_url") or item.get("remote_url") or ""
     publish_remote = item.get("remote") or ""
@@ -1653,7 +1690,15 @@ def prepare_publish_item(
         ok = ok and unshallowed
 
     if publish_remote and remote_url_for(path, publish_remote) and not dry_run:
-        run_git(path, "fetch", "--prune", publish_remote, dry_run=False)
+        fetched, detail = run_git(path, "fetch", "--prune", publish_remote, dry_run=False)
+        if not fetched:
+            notes.append(detail or f"cannot fetch {publish_remote}")
+            ok = False
+    if not dry_run:
+        ready, detail = publish_remote_ready(item)
+        if not ready:
+            notes.append(detail)
+            ok = False
     return ok, notes
 
 
@@ -1977,6 +2022,11 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
             if item.get("needs_fork") and not getattr(args, "fork", False):
                 blocked.append((item["path"], "needs fork"))
                 continue
+            if not args.dry_run:
+                ready, detail = publish_remote_ready(item)
+                if not ready:
+                    blocked.append((item["path"], detail or "publish remote missing"))
+                    continue
             if item.get("shallow") and is_shallow_repo(item["abs"]) and not args.dry_run:
                 blocked.append((item["path"], "still shallow"))
                 continue
