@@ -45,6 +45,19 @@ function bliss_is_x86_official_device()
 	return 1
 }
 
+# Match Bass vendor/ax86-lite/tools/build.sh: keep the last blissify invocation
+# and append a timestamped history at the workspace root.
+function bliss_record_build_command()
+{
+	local top="${1:-${ANDROID_BUILD_TOP:-}}"
+	local cmd="${2:-}"
+	if [ -z "$top" ] || [ -z "$cmd" ]; then
+		return 0
+	fi
+	printf '%s\n' "$cmd" > "${top}/.last_command"
+	printf '%s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$cmd" >> "${top}/.build_args_list"
+}
+
 function blissify()
 {
 	local abt="${ANDROID_BUILD_TOP:-}"
@@ -53,6 +66,13 @@ function blissify()
 		return 1
 	fi
 	cd "$abt" || return 1
+
+	# Preserve the original invocation; option parsing below shifts "$@".
+	local blissify_cmdline="blissify"
+	local blissify_arg
+	for blissify_arg in "$@"; do
+		blissify_cmdline="${blissify_cmdline} ${blissify_arg}"
+	done
 
 	local clean="n"
 	local deviceclean="n"
@@ -225,6 +245,8 @@ function blissify()
 		echo "No device name specified. Please use --help to verify correct usage"
 		return 1
 	fi
+
+	bliss_record_build_command "$abt" "$blissify_cmdline"
 
 	local device="$1"
 	# Convenience alias used in docs / muscle memory

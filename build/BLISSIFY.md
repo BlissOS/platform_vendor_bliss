@@ -2,6 +2,10 @@
 
 `blissify` lives in `vendor/bliss/build/envsetup.sh` (sourced via `build/envsetup.sh`).
 
+Each real `blissify` invocation (not `--help`) writes the workspace-root
+`.last_command` and appends a timestamped line to `.build_args_list`, matching
+Bass `vendor/ax86-lite/tools/build.sh`.
+
 ## OFFICIAL x86 allowlist
 
 Devices in `BLISS_X86_OFFICIAL_DEVICES` (currently `x86_64_tablet`):
