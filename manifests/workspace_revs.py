@@ -549,6 +549,84 @@ def head_is_on_network_remote(path: Path, remotes: list[str]) -> bool:
     return False
 
 
+def resolve_remote_tip(path: Path, snap: dict[str, str] | None) -> tuple[str, str]:
+    """Return (remote-tracking ref, sha) for the branch this checkout publishes to."""
+    rc_up, upstream = git(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    if rc_up == 0 and upstream:
+        rc_sha, sha = git(path, "rev-parse", upstream)
+        if rc_sha == 0 and sha:
+            return upstream, sha
+
+    remote, branch = choose_push_target(path, snap)
+    candidates: list[str] = []
+    if remote and branch and branch != "HEAD":
+        candidates.append(f"{remote}/{branch}")
+    dest = ""
+    if snap:
+        dest = snap.get("dest_branch") or snap.get("upstream") or ""
+    if dest:
+        if remote:
+            candidates.append(f"{remote}/{dest}")
+        candidates.append(f"m/{dest}")
+        for name in network_remote_names(path):
+            candidates.append(f"{name}/{dest}")
+    seen: set[str] = set()
+    for ref in candidates:
+        if not ref or ref in seen:
+            continue
+        seen.add(ref)
+        rc_sha, sha = git(path, "rev-parse", "--verify", ref)
+        if rc_sha == 0 and sha:
+            return ref, sha
+    return "", ""
+
+
+def remote_ahead_counts(path: Path, remote_ref: str) -> tuple[int, int]:
+    if not remote_ref:
+        return 0, 0
+    rc, ab = git(path, "rev-list", "--left-right", "--count", f"{remote_ref}...HEAD")
+    if rc != 0 or not ab:
+        return 0, 0
+    parts = ab.split()
+    if len(parts) != 2:
+        return 0, 0
+    return int(parts[1]), int(parts[0])
+
+
+def inspect_snapshot_checkout(
+    abs_path: Path,
+    snap: dict[str, str] | None,
+    *,
+    fetch: bool,
+) -> dict[str, Any]:
+    rc, have = git(abs_path, "rev-parse", "HEAD")
+    remotes = network_remote_names(abs_path)
+    if fetch and remotes:
+        fetch_network_remotes(abs_path)
+    remote_ref, remote_sha = resolve_remote_tip(abs_path, snap)
+    ahead, behind = remote_ahead_counts(abs_path, remote_ref)
+    published = False
+    if remote_sha and have == remote_sha:
+        published = True
+    elif ahead == 0 and remote_sha:
+        published = True
+    elif remotes:
+        published = head_is_on_network_remote(abs_path, remotes)
+    remote, branch = choose_push_target(abs_path, snap)
+    return {
+        "have": have if rc == 0 else "",
+        "published": published,
+        "dirty": checkout_is_dirty(abs_path),
+        "remote": remote,
+        "branch": branch,
+        "remote_ref": remote_ref,
+        "remote_sha": remote_sha,
+        "ahead": ahead,
+        "behind": behind,
+        "needs_push": (ahead > 0) or (not published),
+    }
+
+
 def inspect_tree_repo(path: Path, label: str, *, fetch: bool) -> dict[str, Any]:
     result: dict[str, Any] = {
         "label": label,
@@ -897,49 +975,73 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
     drifted: list[dict[str, Any]] = []
     missing: list[str] = []
     new_paths: list[str] = []
+    fetch = bool(getattr(args, "fetch", False))
 
-    for path, snap in sorted(pinned.items()):
+    jobs = max(1, int(getattr(args, "jobs", 8) or 8))
+
+    def inspect_pinned(item: tuple[str, dict[str, str]]) -> tuple[str, dict[str, str], Path, dict[str, Any] | None]:
+        path, snap = item
         abs_path = workspace / path
         if not is_git(abs_path):
-            missing.append(path)
-            print(f"[MISSING] {path}")
-            continue
-        rc, have = git(abs_path, "rev-parse", "HEAD")
-        if rc != 0 or not have:
+            return path, snap, abs_path, None
+        info = inspect_snapshot_checkout(abs_path, snap, fetch=fetch)
+        if not info["have"]:
+            return path, snap, abs_path, None
+        return path, snap, abs_path, info
+
+    inspected: list[tuple[str, dict[str, str], Path, dict[str, Any] | None]] = []
+    with ThreadPoolExecutor(max_workers=min(jobs, max(1, len(pinned)))) as pool:
+        futs = [pool.submit(inspect_pinned, item) for item in pinned.items()]
+        done = 0
+        total = len(futs)
+        for fut in as_completed(futs):
+            inspected.append(fut.result())
+            done += 1
+            if done % 200 == 0 or done == total:
+                print(f"... scanned {done}/{total}", file=sys.stderr)
+    inspected.sort(key=lambda row: row[0])
+
+    for path, snap, abs_path, info in inspected:
+        if info is None:
             missing.append(path)
             print(f"[MISSING] {path}")
             continue
         want = snap.get("revision") or ""
-        if have == want:
+        have = info["have"]
+        snapshot_drift = have != want
+        if not snapshot_drift and not info["needs_push"]:
             if args.verbose:
                 print(f"[OK]      {path} {have[:12]}")
             continue
-        remotes = network_remote_names(abs_path)
-        published = bool(remotes) and head_is_on_network_remote(abs_path, remotes)
-        dirty = checkout_is_dirty(abs_path)
-        remote, branch = choose_push_target(abs_path, snap)
         item = {
             "path": path,
             "abs": abs_path,
             "want": want,
-            "have": have,
-            "published": published,
-            "dirty": dirty,
-            "remote": remote,
-            "branch": branch,
+            **info,
         }
         drifted.append(item)
-        flags = ["DRIFT"]
-        if dirty:
+        flags = []
+        if snapshot_drift:
+            flags.append("DRIFT")
+        if info["ahead"] > 0:
+            flags.append("AHEAD")
+        if info["dirty"]:
             flags.append("DIRTY")
-        if published:
+        if info["published"] and info["ahead"] == 0:
             flags.append("ON_REMOTE")
         else:
             flags.append("NEEDS_PUSH")
         print(f"[{'+'.join(flags)}] {path}")
         print(f"           snapshot {want[:12]}  checkout {have[:12]}")
-        if remote and branch:
-            print(f"           push {remote} HEAD:refs/heads/{branch}")
+        if info["remote_ref"]:
+            print(
+                f"           remote {info['remote_ref']} {info['remote_sha'][:12]}  "
+                f"ahead={info['ahead']} behind={info['behind']}"
+            )
+        elif info["needs_push"]:
+            print("           remote tip unknown; HEAD is not on a network remote")
+        if info["remote"] and info["branch"]:
+            print(f"           push {info['remote']} HEAD:refs/heads/{info['branch']}")
 
     living = set(manifest_project_paths(workspace))
     for path in sorted(living - set(pinned)):
@@ -954,29 +1056,28 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
         dirty = False
         remote = branch = ""
         have = ""
+        info: dict[str, Any] = {}
         if is_git(abs_path):
-            rc, have = git(abs_path, "rev-parse", "HEAD")
-            remotes = network_remote_names(abs_path)
-            published = bool(remotes) and head_is_on_network_remote(abs_path, remotes)
-            dirty = checkout_is_dirty(abs_path)
-            remote, branch = choose_push_target(abs_path, None)
+            info = inspect_snapshot_checkout(abs_path, None, fetch=fetch)
+            published = info["published"]
+            dirty = info["dirty"]
+            remote, branch = info["remote"], info["branch"]
+            have = info["have"]
             drifted.append(
                 {
                     "path": path,
                     "abs": abs_path,
                     "want": "",
-                    "have": have if rc == 0 else "",
-                    "published": published,
-                    "dirty": dirty,
-                    "remote": remote,
-                    "branch": branch,
+                    **info,
                 }
             )
         flags = ["NEW"]
         if dirty:
             flags.append("DIRTY")
+        if is_git(abs_path) and info.get("ahead", 0) > 0:
+            flags.append("AHEAD")
         if is_git(abs_path):
-            flags.append("ON_REMOTE" if published else "NEEDS_PUSH")
+            flags.append("ON_REMOTE" if published and not info.get("needs_push") else "NEEDS_PUSH")
         print(f"[{'+'.join(flags)}] {path} (checked out, not in the static snapshot)")
         if have:
             print(f"           checkout {have[:12]}")
@@ -984,15 +1085,17 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
             print(f"           push {remote} HEAD:refs/heads/{branch}")
 
     print("")
-    needs_push = [item for item in drifted if not item["published"]]
-    on_remote = [item for item in drifted if item["published"]]
+    needs_push = [item for item in drifted if item.get("needs_push") or not item["published"]]
+    on_remote = [item for item in drifted if item["published"] and not item.get("needs_push")]
+    ahead_n = len([item for item in drifted if item.get("ahead", 0) > 0])
     print(
-        f"summary: drifted={len([i for i in drifted if i['want']])} needs_push={len(needs_push)} "
+        f"summary: drifted={len([i for i in drifted if i.get('want') and i.get('have') != i.get('want')])} "
+        f"ahead={ahead_n} needs_push={len(needs_push)} "
         f"on_remote={len(on_remote)} missing={len(missing)} new={len(new_paths)}"
     )
 
     if not drifted and not missing and not new_paths:
-        print("summary: every snapshot project matches the current checkout")
+        print("summary: every snapshot project matches the current checkout and remote")
         return 0
 
     if needs_push:

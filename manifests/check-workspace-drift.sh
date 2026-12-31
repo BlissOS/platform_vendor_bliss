@@ -19,8 +19,9 @@
 # that is not on a network remote. Local filesystem remotes are reported as
 # LOCAL_REMOTE; confirm those SHAs with verify-snapshot-pins.sh.
 # --snapshot-drift lists manifest projects whose checkout is not the last
-# static snapshot revision. --push offers to publish that list, then offers
-# to regenerate the snapshot.
+# static snapshot revision, or whose HEAD is ahead of the last pushed remote
+# branch. --push offers to publish that list, then offers to regenerate the
+# snapshot. Use --fetch to update remote-tracking refs first.
 set -euo pipefail
 
 VENDOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -108,6 +108,32 @@ else
         fail "drift output missing DRIFT/NEEDS_PUSH"
         cat "$WORK/drift.log"
     fi
+    if grep -q 'AHEAD' "$WORK/drift.log" && grep -q 'ahead=1' "$WORK/drift.log"; then
+        pass "drifted checkout is reported as ahead of the remote"
+    else
+        fail "drift output missing AHEAD/ahead=1"
+        cat "$WORK/drift.log"
+    fi
+fi
+
+# A local snapshot regen can pin the unpushed HEAD. The remote tip must still
+# show that the checkout is ahead and needs a push.
+moved="$(git -C "$WORK/workspace/packages/apps/Demo" rev-parse HEAD)"
+cat > "$WORK/workspace/.repo/manifests/android-x86/snapshots/xylobium-x86-fixture.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <project path="packages/apps/Demo" name="Demo" remote="origin" revision="${moved}" dest-branch="main" upstream="main"/>
+</manifest>
+EOF
+if run_check >"$WORK/ahead.log" 2>&1; then
+    fail "unpushed checkout matching a local snapshot should still fail"
+else
+    if grep -q 'AHEAD' "$WORK/ahead.log" && grep -q 'NEEDS_PUSH' "$WORK/ahead.log" && grep -q 'packages/apps/Demo' "$WORK/ahead.log"; then
+        pass "snapshot-matching unpushed checkout is still reported from the remote tip"
+    else
+        fail "remote-ahead output missing AHEAD/NEEDS_PUSH"
+        cat "$WORK/ahead.log"
+    fi
 fi
 
 if run_check --push --yes --dry-run --no-regen >"$WORK/dry.log" 2>&1; then
