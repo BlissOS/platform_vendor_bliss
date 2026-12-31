@@ -98,6 +98,19 @@ else
     cat "$WORK/clean.log"
 fi
 
+echo dirt >> "$WORK/workspace/packages/apps/Demo/README"
+if run_check >"$WORK/dirty.log" 2>&1; then
+    fail "dirty checkout should fail --snapshot-drift"
+else
+    if grep -q 'NEEDS_COMMIT' "$WORK/dirty.log" && grep -q 'repos that need commits:' "$WORK/dirty.log"; then
+        pass "dirty checkout is labeled NEEDS_COMMIT"
+    else
+        fail "dirty snapshot-drift output missing NEEDS_COMMIT"
+        cat "$WORK/dirty.log"
+    fi
+fi
+git -C "$WORK/workspace/packages/apps/Demo" checkout -q -- README
+
 git -C "$WORK/workspace/packages/apps/Demo" commit -q --allow-empty -m "moved"
 if run_check >"$WORK/drift.log" 2>&1; then
     fail "drifted checkout should fail"
@@ -106,6 +119,12 @@ else
         pass "drifted checkout is reported as needing a push"
     else
         fail "drift output missing DRIFT/NEEDS_PUSH"
+        cat "$WORK/drift.log"
+    fi
+    if grep -q 'repos that need a push:' "$WORK/drift.log"; then
+        pass "drift summary lists repos that need a push"
+    else
+        fail "drift summary missing push list"
         cat "$WORK/drift.log"
     fi
     origin_url="$(git -C "$WORK/workspace/packages/apps/Demo" config --get remote.origin.url)"

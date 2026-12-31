@@ -70,7 +70,7 @@ echo dirt >> "$WORK/workspace/packages/apps/Demo/README"
 if run_check >"$WORK/dirty.log" 2>&1; then
     fail "dirty checkout should fail"
 else
-    if grep -q 'DIRTY' "$WORK/dirty.log" && grep -q 'packages/apps/Demo' "$WORK/dirty.log"; then
+    if grep -q 'DIRTY' "$WORK/dirty.log" && grep -q 'NEEDS_COMMIT' "$WORK/dirty.log" && grep -q 'packages/apps/Demo' "$WORK/dirty.log"; then
         pass "dirty checkout fails --tree-sync"
     else
         fail "dirty output missing DIRTY"

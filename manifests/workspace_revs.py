@@ -17,6 +17,8 @@ Usage (prefer the thin shell wrappers):
   manifests/check-workspace-drift.sh [--push-review]
   manifests/check-workspace-drift.sh --tree-sync [--fetch]
   manifests/check-workspace-drift.sh --snapshot-drift [--push] [--regen]
+  manifests/check-workspace-drift.sh --snapshot-drift --prepare [--fork]
+  manifests/prepare-publish.sh [--fork] [--yes] [--dry-run]
   manifests/verify-snapshot-pins.sh [snapshot.xml]
 """
 
@@ -40,6 +42,27 @@ SCHEMA_TREE = "bliss.tree-revs/v1"
 DEFAULT_VENDOR_REL = "private/manifests/workspace-revs.yaml"
 DEFAULT_TREE_REL = "private/manifests/tree-revs.yaml"
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+BLISSOS_ORG = "BlissOS"
+BLISSOS_BRANCH = "xylobium-x86"
+BLISS_BASS_ORG = "Bliss-Bass"
+BLISS_BASS_BRANCH = "lineage-24.0"
+READONLY_REMOTE_NAMES = {"BlissRoms", "BlissRoms-GitLab", "BlissRoms-Devices", "bass-core", "los-tv-x86"}
+WRITABLE_GITHUB_ORGS = {"blissos", "blissos-private", "android-generic"}
+ANDROID_GENERIC_ORG = "android-generic"
+ANDROID_GENERIC_BRANCH = "xylobium-x86"
+READONLY_URL_MARKERS = (
+    "github.com/blissroms/",
+    "github.com:blissroms/",
+    "github.com/projectceladon/",
+    "github.com:projectceladon/",
+    "github.com/waydroid/",
+    "github.com:waydroid/",
+    "github.com/los-tv-x86/",
+    "github.com:los-tv-x86/",
+    "gitlab.com/blisslabs/blissroms",
+)
+_GH_EXISTS: dict[str, bool] = {}
+_GH_BRANCH: dict[str, bool] = {}
 
 
 def die(msg: str, code: int = 1) -> None:
@@ -410,7 +433,7 @@ def check_one_snapshot(
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    if getattr(args, "snapshot_drift", False):
+    if getattr(args, "snapshot_drift", False) or getattr(args, "prepare", False):
         return cmd_snapshot_drift(args)
     if args.tree_sync:
         rc = cmd_tree_sync(args)
@@ -506,6 +529,370 @@ def print_listed_remotes(remotes: list[dict[str, str]]) -> None:
 def format_remote_target(name: str, url: str, branch: str) -> str:
     parts = [part for part in (name, url, branch) if part]
     return " ".join(parts) if parts else "(no remote)"
+
+
+def is_shallow_repo(path: Path) -> bool:
+    rc, out = git(path, "rev-parse", "--is-shallow-repository")
+    return rc == 0 and out == "true"
+
+
+def is_writable_org(owner: str) -> bool:
+    return (owner or "").lower() in WRITABLE_GITHUB_ORGS
+
+
+def is_readonly_remote(name: str = "", url: str = "") -> bool:
+    """True when this remote must not receive Bliss OS pushes.
+
+    Writable publish targets are BlissOS, BlissOS-private, and
+    android-generic GitHub remotes. bass-core / los-tv-x86 remotes are
+    forked into BlissOS rather than pushed upstream.
+    Local fixture remotes with no GitHub owner stay writable unless the
+    remote name itself is a known fetch-only remote such as BlissRoms.
+    """
+    if name in READONLY_REMOTE_NAMES:
+        return True
+    owner, _repo = github_owner_repo(url)
+    if owner:
+        return not is_writable_org(owner)
+    lowered = (url or "").lower()
+    return any(marker in lowered for marker in READONLY_URL_MARKERS)
+
+
+def android_generic_publish_branch(path: Path, snap: dict[str, str] | None) -> str:
+    """Keep Bliss OS x86 branch names on android-generic remotes."""
+    rc, cur = git(path, "rev-parse", "--abbrev-ref", "HEAD")
+    current = cur if rc == 0 and cur and cur != "HEAD" else ""
+    dest = ""
+    if snap:
+        dest = snap.get("dest_branch") or snap.get("upstream") or ""
+    if dest == "celadon" or path.name.endswith("_celadon") or dest.endswith("-celadon"):
+        return f"{ANDROID_GENERIC_BRANCH}-celadon"
+    if current and ("x86" in current or current.startswith("xylobium")):
+        return current
+    return ANDROID_GENERIC_BRANCH
+
+
+def blissos_publish_repo(project_name: str, source_owner: str, source_repo: str) -> str:
+    if (source_owner or "").lower() == "blissroms" and project_name:
+        return project_name
+    if source_repo:
+        return source_repo
+    return (project_name or "").split("/")[-1]
+
+
+def github_owner_repo(url: str) -> tuple[str, str]:
+    text = (url or "").strip().rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    for prefix in (
+        "https://github.com/",
+        "http://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ):
+        if text.startswith(prefix):
+            rest = text[len(prefix) :]
+            parts = [part for part in rest.split("/") if part]
+            if len(parts) >= 2:
+                return parts[0], parts[1]
+    return "", ""
+
+
+def is_ssh_url(url: str) -> bool:
+    text = (url or "").strip()
+    return text.startswith("git@") or text.startswith("ssh://")
+
+
+def is_https_url(url: str) -> bool:
+    text = (url or "").strip().lower()
+    return text.startswith("https://") or text.startswith("http://")
+
+
+def github_ssh_url(owner: str, repo: str) -> str:
+    if not owner or not repo:
+        return ""
+    return f"git@github.com:{owner}/{repo}.git"
+
+
+def to_ssh_url(url: str) -> str:
+    owner, repo = github_owner_repo(url)
+    if owner and repo:
+        return github_ssh_url(owner, repo)
+    return url or ""
+
+
+def blissos_clone_url(project_name: str) -> str:
+    base = os.environ.get("BLISSOS_REMOTE_BASE", "").rstrip("/")
+    if base:
+        return f"{base}/{project_name}"
+    return github_ssh_url(BLISSOS_ORG, project_name)
+
+
+def bliss_bass_clone_url(project_name: str) -> str:
+    base = os.environ.get("BLISS_BASS_REMOTE_BASE", "").rstrip("/")
+    repo = project_name.split("/")[-1] if project_name else project_name
+    if base:
+        return f"{base}/{repo}"
+    return github_ssh_url(BLISS_BASS_ORG, repo)
+
+
+def local_bare_or_dir(url: str) -> Path | None:
+    path = _filesystem_path(url)
+    if path is None:
+        return None
+    return path
+
+
+def github_repo_exists(owner: str, repo: str) -> bool:
+    if not owner or not repo:
+        return False
+    key = f"{owner}/{repo}"
+    if key in _GH_EXISTS:
+        return _GH_EXISTS[key]
+    if os.environ.get("BLISS_SKIP_GH") == "1":
+        url = ""
+        if owner == BLISSOS_ORG:
+            url = blissos_clone_url(repo)
+        elif owner == BLISS_BASS_ORG:
+            url = bliss_bass_clone_url(repo)
+        path = local_bare_or_dir(url) if url else None
+        exists = bool(path and path.exists())
+        _GH_EXISTS[key] = exists
+        return exists
+    rc, out, _ = run(["gh", "api", f"repos/{owner}/{repo}", "--jq", ".name"])
+    exists = rc == 0 and bool(out)
+    _GH_EXISTS[key] = exists
+    return exists
+
+
+def github_branch_exists(owner: str, repo: str, branch: str) -> bool:
+    if not owner or not repo or not branch:
+        return False
+    key = f"{owner}/{repo}:{branch}"
+    if key in _GH_BRANCH:
+        return _GH_BRANCH[key]
+    if os.environ.get("BLISS_SKIP_GH") == "1":
+        url = blissos_clone_url(repo) if owner == BLISSOS_ORG else bliss_bass_clone_url(repo)
+        rc, out, _ = run(["git", "ls-remote", "--heads", url, branch])
+        exists = rc == 0 and bool(out)
+        _GH_BRANCH[key] = exists
+        return exists
+    rc, out, _ = run(["gh", "api", f"repos/{owner}/{repo}/branches/{branch}", "--jq", ".name"])
+    exists = rc == 0 and bool(out)
+    _GH_BRANCH[key] = exists
+    return exists
+
+
+def remote_has_branch(path: Path, remote: str, branch: str) -> bool:
+    if not remote or not branch:
+        return False
+    rc, sha = git(path, "rev-parse", "--verify", f"{remote}/{branch}")
+    return rc == 0 and bool(sha)
+
+
+def find_remote_by_url(path: Path, needle: str, *, ssh_only: bool = False) -> str:
+    if not needle:
+        return ""
+    needle_l = needle.lower().rstrip("/").removesuffix(".git")
+    matches: list[tuple[str, str]] = []
+    for remote in listed_remotes(path):
+        url = remote.get("url") or ""
+        hay = url.lower().rstrip("/").removesuffix(".git")
+        if needle_l and needle_l in hay:
+            matches.append((remote.get("name") or "", url))
+    if ssh_only:
+        matches = [item for item in matches if is_ssh_url(item[1])]
+    else:
+        ssh_matches = [item for item in matches if is_ssh_url(item[1])]
+        if ssh_matches:
+            matches = ssh_matches
+    preferred = ("blissos", "bos-ssh", "ghub-ssh", "ssh", "bos", "BlissOS", "ghub", "origin")
+    names = [name for name, _url in matches]
+    for candidate in preferred:
+        if candidate in names:
+            return candidate
+    return names[0] if names else ""
+
+
+def find_ssh_remote(path: Path, owner: str, repo: str) -> str:
+    if not owner or not repo:
+        return ""
+    return find_remote_by_url(path, f"github.com/{owner}/{repo}", ssh_only=True) or find_remote_by_url(
+        path, f"github.com:{owner}/{repo}", ssh_only=True
+    )
+
+
+def prefer_ssh_remote_name(path: Path, remote: str) -> str:
+    url = remote_url_for(path, remote)
+    owner, repo = github_owner_repo(url)
+    ssh_name = find_ssh_remote(path, owner, repo)
+    return ssh_name or remote
+
+
+def ssh_remote_name_for(path: Path, current: str) -> str:
+    names = {item.get("name") or "" for item in listed_remotes(path)}
+    if current and f"{current}-ssh" not in names:
+        return f"{current}-ssh"
+    if "ssh" not in names:
+        return "ssh"
+    suffix = 2
+    while f"ssh{suffix}" in names:
+        suffix += 1
+    return f"ssh{suffix}"
+
+
+def sha_is_remote_tip(url: str, sha: str) -> bool:
+    if not url or not sha:
+        return False
+    rc, out, _ = run(["git", "ls-remote", url])
+    return rc == 0 and sha in out
+
+
+def default_publish_branch(path: Path, snap: dict[str, str] | None, owner: str = "") -> str:
+    rc, cur = git(path, "rev-parse", "--abbrev-ref", "HEAD")
+    if rc == 0 and cur and cur != "HEAD":
+        current = cur
+    else:
+        current = ""
+    if owner == BLISSOS_ORG:
+        return BLISSOS_BRANCH
+    if (owner or "").lower() == ANDROID_GENERIC_ORG:
+        return ANDROID_GENERIC_BRANCH
+    if owner == BLISS_BASS_ORG:
+        return BLISS_BASS_BRANCH
+    if current:
+        return current
+    if snap:
+        dest = snap.get("dest_branch") or snap.get("upstream") or ""
+        if dest:
+            return dest
+    return "HEAD"
+
+
+def plan_publish(
+    path: Path,
+    snap: dict[str, str] | None,
+    clone_url: str,
+) -> dict[str, Any]:
+    """Choose a writable publish remote, forking or adding an A17 branch when needed."""
+    snap = snap or {}
+    project_name = snap.get("name") or ""
+    snapshot_remote = snap.get("remote") or ""
+    remotes = listed_remotes(path)
+    network = network_remote_names(path)
+    local_only = bool(remotes) and not network
+    shallow = is_shallow_repo(path)
+    readonly_snapshot = is_readonly_remote(snapshot_remote, clone_url)
+
+    owner = ""
+    repo = ""
+    publish_url = clone_url
+    publish_remote = ""
+    needs_fork = False
+    needs_branch = False
+    needs_retarget = False
+    fork_source = ""
+    branch = ""
+
+    chosen_remote, chosen_branch = choose_push_target(path, snap)
+    chosen_url = remote_url_for(path, chosen_remote) or clone_url
+    source_url = clone_url or chosen_url
+    source_owner, source_repo = github_owner_repo(source_url)
+    foreign = is_readonly_remote(snapshot_remote, source_url) or is_readonly_remote(
+        chosen_remote, chosen_url
+    )
+
+    if foreign:
+        needs_retarget = True
+        owner = BLISSOS_ORG
+        repo = blissos_publish_repo(project_name, source_owner, source_repo or project_name)
+        publish_url = blissos_clone_url(repo)
+        if source_owner and source_repo:
+            fork_source = f"{source_owner}/{source_repo}"
+        elif snapshot_remote == "BlissRoms" and project_name:
+            fork_source = f"BlissRoms/{project_name}"
+        elif snapshot_remote in ("bass-core", "los-tv-x86") and project_name:
+            fork_source = f"los-tv-x86/{project_name}"
+        existing = find_ssh_remote(path, BLISSOS_ORG, repo)
+        if not existing:
+            existing = find_remote_by_url(path, f"github.com/{BLISSOS_ORG}/{repo}")
+        if not existing:
+            existing = find_remote_by_url(path, f"github.com:{BLISSOS_ORG}/{repo}")
+        if not existing:
+            for candidate in ("blissos", "bos", "BlissOS"):
+                if candidate in [item.get("name") for item in remotes]:
+                    existing = candidate
+                    break
+        publish_remote = existing or "bos"
+        repo_exists = bool(existing) or github_repo_exists(owner, repo)
+        if not repo_exists:
+            needs_fork = True
+        elif not github_branch_exists(owner, repo, BLISSOS_BRANCH) and not remote_has_branch(
+            path, publish_remote, BLISSOS_BRANCH
+        ):
+            needs_branch = True
+        branch = BLISSOS_BRANCH
+    else:
+        publish_remote, branch = chosen_remote, chosen_branch
+        publish_url = chosen_url
+        owner, repo = github_owner_repo(publish_url)
+        if local_only and clone_url:
+            publish_remote = find_remote_by_url(path, clone_url) or snapshot_remote or publish_remote or "ghub"
+            publish_url = clone_url
+            owner, repo = github_owner_repo(clone_url)
+            branch = default_publish_branch(path, snap, owner)
+        if (owner or "").lower() == ANDROID_GENERIC_ORG:
+            branch = android_generic_publish_branch(path, snap)
+            if not github_branch_exists(owner, repo, branch) and not remote_has_branch(
+                path, publish_remote, branch
+            ):
+                needs_branch = True
+
+    if not branch or branch == "HEAD":
+        branch = default_publish_branch(path, snap, owner)
+
+    if publish_remote:
+        publish_remote = prefer_ssh_remote_name(path, publish_remote)
+        current_url = remote_url_for(path, publish_remote)
+        if current_url:
+            publish_url = current_url
+    owner_from_url, repo_from_url = github_owner_repo(publish_url or clone_url)
+    if not owner:
+        owner, repo = owner_from_url, repo_from_url
+    ssh_name = find_ssh_remote(path, owner, repo) if owner and repo else ""
+    needs_ssh = False
+    ssh_url = ""
+    if ssh_name:
+        publish_remote = ssh_name
+        publish_url = remote_url_for(path, ssh_name) or publish_url
+    elif owner and repo:
+        ssh_url = github_ssh_url(owner, repo)
+        current_publish_url = remote_url_for(path, publish_remote) if publish_remote else publish_url
+        if is_https_url(publish_url) or is_https_url(current_publish_url):
+            needs_ssh = True
+            publish_url = ssh_url
+            if publish_remote and is_https_url(current_publish_url):
+                publish_remote = ssh_remote_name_for(path, publish_remote)
+            elif not publish_remote:
+                publish_remote = "ssh"
+
+    return {
+        "local_only": local_only,
+        "shallow": shallow,
+        "needs_fork": needs_fork,
+        "needs_branch": needs_branch,
+        "needs_retarget": needs_retarget,
+        "needs_ssh": needs_ssh,
+        "needs_prepare": local_only or needs_ssh or needs_fork or (shallow and (needs_branch or needs_retarget or local_only or needs_ssh)),
+        "publish_remote": publish_remote,
+        "publish_url": publish_url,
+        "publish_branch": branch,
+        "ssh_url": ssh_url or (publish_url if is_ssh_url(publish_url) else ""),
+        "fork_source": fork_source,
+        "publish_owner": owner,
+        "publish_repo": repo,
+        "clone_url": clone_url,
+    }
 
 
 def network_remote_names(path: Path) -> list[str]:
@@ -639,7 +1026,18 @@ def inspect_snapshot_checkout(
     remotes = network_remote_names(abs_path)
     if fetch and remotes:
         fetch_network_remotes(abs_path)
-    remote_ref, remote_sha = resolve_remote_tip(abs_path, snap)
+    clone_url = (snap or {}).get("clone_url") or ""
+    plan = plan_publish(abs_path, snap, clone_url)
+    remote = plan.get("publish_remote") or ""
+    branch = plan.get("publish_branch") or ""
+    remote_ref, remote_sha = "", ""
+    if remote and branch and branch != "HEAD":
+        candidate = f"{remote}/{branch}"
+        rc_sha, sha = git(abs_path, "rev-parse", "--verify", candidate)
+        if rc_sha == 0 and sha:
+            remote_ref, remote_sha = candidate, sha
+    if not remote_ref:
+        remote_ref, remote_sha = resolve_remote_tip(abs_path, snap)
     ahead, behind = remote_ahead_counts(abs_path, remote_ref)
     published = False
     if remote_sha and have == remote_sha:
@@ -648,21 +1046,69 @@ def inspect_snapshot_checkout(
         published = True
     elif remotes:
         published = head_is_on_network_remote(abs_path, remotes)
-    remote, branch = choose_push_target(abs_path, snap)
-    remotes = listed_remotes(abs_path)
+    elif clone_url and have and not is_local_url(clone_url):
+        published = sha_is_remote_tip(clone_url, have)
+    needs_push = (ahead > 0) or (not published)
+    snapshot_remote = (snap or {}).get("remote") or ""
+    snapshot_url = remote_url_for(abs_path, snapshot_remote) or clone_url
+    on_readonly = False
+    if is_readonly_remote(snapshot_remote, snapshot_url) and have:
+        readonly_ref = ""
+        dest = (snap or {}).get("dest_branch") or (snap or {}).get("upstream") or ""
+        if snapshot_remote and dest:
+            readonly_ref = f"{snapshot_remote}/{dest}"
+        rc_ro, ro_sha = git(abs_path, "rev-parse", "--verify", readonly_ref) if readonly_ref else (1, "")
+        if rc_ro == 0 and ro_sha:
+            on_readonly = have == ro_sha
+            if not on_readonly:
+                rc_anc, _ = git(abs_path, "merge-base", "--is-ancestor", have, ro_sha)
+                on_readonly = rc_anc == 0
+        elif clone_url:
+            on_readonly = sha_is_remote_tip(clone_url, have)
+    local_work = needs_push or ahead > 0 or not on_readonly and is_readonly_remote(snapshot_remote, snapshot_url)
+    needs_retarget = bool(plan.get("needs_retarget")) and local_work
+    needs_fork = bool(plan.get("needs_fork")) and local_work
+    needs_branch = bool(plan.get("needs_branch")) and (local_work or needs_retarget)
+    needs_ssh = bool(plan.get("needs_ssh")) and (needs_push or needs_retarget or bool(plan.get("local_only")))
+    if needs_retarget and published and remote and not is_readonly_remote(
+        remote, remote_url_for(abs_path, remote) or plan.get("publish_url") or ""
+    ):
+        needs_push = needs_push or needs_branch
+    remotes_listed = listed_remotes(abs_path)
+    needs_prepare = bool(
+        plan.get("local_only")
+        or needs_ssh
+        or needs_fork
+        or needs_retarget
+        or (plan.get("shallow") and (needs_push or needs_retarget or needs_branch))
+    )
     return {
         "have": have if rc == 0 else "",
         "published": published,
         "dirty": checkout_is_dirty(abs_path),
+        "needs_commit": checkout_is_dirty(abs_path),
         "remote": remote,
-        "remote_url": remote_url_for(abs_path, remote),
+        "remote_url": plan.get("publish_url") or remote_url_for(abs_path, remote),
+        "publish_url": plan.get("publish_url") or remote_url_for(abs_path, remote),
         "branch": branch,
         "remote_ref": remote_ref,
         "remote_sha": remote_sha,
         "ahead": ahead,
         "behind": behind,
-        "needs_push": (ahead > 0) or (not published),
-        "remotes": remotes,
+        "needs_push": needs_push,
+        "needs_retarget": needs_retarget,
+        "needs_fork": needs_fork,
+        "needs_branch": needs_branch,
+        "needs_ssh": needs_ssh,
+        "needs_prepare": needs_prepare,
+        "local_only": bool(plan.get("local_only")),
+        "shallow": bool(plan.get("shallow")),
+        "fork_source": plan.get("fork_source") or "",
+        "ssh_url": plan.get("ssh_url") or "",
+        "clone_url": clone_url,
+        "publish_owner": plan.get("publish_owner") or "",
+        "publish_repo": plan.get("publish_repo") or "",
+        "remotes": remotes_listed,
         "snapshot_remote": (snap or {}).get("remote") or "",
     }
 
@@ -674,6 +1120,7 @@ def inspect_tree_repo(path: Path, label: str, *, fetch: bool) -> dict[str, Any]:
         "dirty": False,
         "unpushed": False,
         "local_remote": False,
+        "shallow": False,
         "missing": False,
         "fetch_failed": False,
         "detail": "",
@@ -684,6 +1131,7 @@ def inspect_tree_repo(path: Path, label: str, *, fetch: bool) -> dict[str, Any]:
         result["detail"] = "not a git checkout"
         return result
     result["remotes"] = listed_remotes(path)
+    result["shallow"] = is_shallow_repo(path)
     rc, dirty_out = git(path, "status", "--porcelain")
     if rc == 0 and dirty_out:
         result["dirty"] = True
@@ -839,6 +1287,7 @@ def cmd_tree_sync(args: argparse.Namespace) -> int:
         flags = []
         if item["dirty"]:
             dirty.append(label)
+            flags.append("NEEDS_COMMIT")
             flags.append("DIRTY")
         if item["unpushed"]:
             unpushed.append(label)
@@ -846,9 +1295,13 @@ def cmd_tree_sync(args: argparse.Namespace) -> int:
         if item["local_remote"]:
             local_remote.append(label)
             flags.append("LOCAL_REMOTE")
+        if item.get("shallow") and (item["unpushed"] or item["local_remote"] or item["dirty"]):
+            flags.append("SHALLOW")
         if flags:
             print(f"[{'+'.join(flags)}] {label}")
             print_listed_remotes(item.get("remotes") or [])
+            if item.get("dirty"):
+                print("           uncommitted changes; commit before push")
             if item.get("detail"):
                 print(f"           {item['detail']}")
         elif args.verbose:
@@ -901,6 +1354,9 @@ def latest_static_manifest(workspace: Path) -> Path | None:
 
 def load_static_projects(snapshot: Path) -> dict[str, dict[str, str]]:
     root = flatten_includes(snapshot)
+    remotes = {el.get("name"): el for el in root if el.tag == "remote" and el.get("name")}
+    default = next((el for el in root if el.tag == "default"), None)
+    default_remote = default.get("remote") if default is not None else ""
     projects: dict[str, dict[str, str]] = {}
     for el in root:
         if el.tag != "project":
@@ -908,13 +1364,24 @@ def load_static_projects(snapshot: Path) -> dict[str, dict[str, str]]:
         path = (el.get("path") or el.get("name") or "").strip()
         if not path:
             continue
+        remote_name = el.get("remote") or default_remote or ""
+        remote = remotes.get(remote_name)
+        fetch = (remote.get("fetch") if remote is not None else "") or ""
+        name = el.get("name") or ""
+        clone_url = ""
+        if fetch and name:
+            fetch = fetch.rstrip("/")
+            clone_url = f"{fetch}/{name.lstrip('/')}" if fetch.endswith("/") or name.startswith("/") else f"{fetch}/{name}"
+            if fetch.endswith("/") is False and "github.com" in fetch and not fetch.endswith(name):
+                clone_url = f"{fetch}/{name}"
         projects[path] = {
             "path": path,
-            "name": el.get("name") or "",
+            "name": name,
             "revision": el.get("revision") or "",
-            "remote": el.get("remote") or "",
+            "remote": remote_name,
             "upstream": strip_ref(el.get("upstream") or ""),
             "dest_branch": strip_ref(el.get("dest-branch") or el.get("upstream") or ""),
+            "clone_url": clone_url,
         }
     return projects
 
@@ -952,6 +1419,18 @@ def choose_push_target(path: Path, snap: dict[str, str] | None) -> tuple[str, st
                 break
         if not remote and network:
             remote = network[0]
+    if remote:
+        remote = prefer_ssh_remote_name(path, remote)
+        if is_readonly_remote(remote, remote_url_for(path, remote)):
+            ssh_alt = ""
+            for item in listed_remotes(path):
+                name = item.get("name") or ""
+                url = item.get("url") or ""
+                if name != remote and is_ssh_url(url) and not is_readonly_remote(name, url):
+                    ssh_alt = name
+                    break
+            if ssh_alt:
+                remote = ssh_alt
     return remote, branch
 
 
@@ -978,6 +1457,191 @@ def git_push(path: Path, remote: str, branch: str, *, dry_run: bool) -> tuple[bo
     proc = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     out = ((proc.stdout or "") + (proc.stderr or "")).strip()
     return proc.returncode == 0, out
+
+
+def run_git(path: Path, *args: str, dry_run: bool) -> tuple[bool, str]:
+    cmd = ["git", "-C", str(path), *args]
+    if dry_run:
+        return True, " ".join(cmd)
+    rc, out, err = run(cmd)
+    return rc == 0, (out or err)
+
+
+def ensure_remote(path: Path, name: str, url: str, *, dry_run: bool) -> tuple[bool, str]:
+    if not name or not url:
+        return False, "missing remote name or URL"
+    current = remote_url_for(path, name)
+    if current == url:
+        return True, f"remote {name} already {url}"
+    if current:
+        return run_git(path, "remote", "set-url", name, url, dry_run=dry_run)
+    return run_git(path, "remote", "add", name, url, dry_run=dry_run)
+
+
+def unshallow_checkout(path: Path, remotes: list[str], *, dry_run: bool) -> tuple[bool, str]:
+    if not is_shallow_repo(path):
+        return True, "already full history"
+    errors: list[str] = []
+    for remote in remotes:
+        if not remote:
+            continue
+        ok, detail = run_git(path, "fetch", "--unshallow", remote, dry_run=dry_run)
+        if ok and (dry_run or not is_shallow_repo(path)):
+            return True, detail or f"unshallowed from {remote}"
+        errors.append(f"{remote}: {detail}")
+    return False, "; ".join(errors) or "no network remote for --unshallow"
+
+
+def fork_publish_repo(item: dict[str, Any], *, dry_run: bool) -> tuple[bool, str]:
+    source = item.get("fork_source") or ""
+    owner = item.get("publish_owner") or ""
+    repo = item.get("publish_repo") or ""
+    if not source or not owner or not repo:
+        return False, "missing fork source or destination"
+    dest_url = item.get("publish_url") or item.get("remote_url") or ""
+    base = os.environ.get("BLISSOS_REMOTE_BASE") or os.environ.get("BLISS_BASS_REMOTE_BASE")
+    if base or os.environ.get("BLISS_SKIP_GH") == "1":
+        dest = Path(dest_url) if dest_url else Path()
+        cmd = f"git clone --bare {item.get('clone_url') or source} {dest}"
+        if dry_run:
+            return True, cmd
+        if not dest_url:
+            return False, "missing fixture fork destination"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            return True, f"fork already present: {dest}"
+        rc, out, err = run(["git", "clone", "--bare", item.get("clone_url") or "", str(dest)])
+        _GH_EXISTS.pop(f"{owner}/{repo}", None)
+        return rc == 0, (out or err)
+    cmd = ["gh", "repo", "fork", source, "--org", owner, "--fork-name", repo, "--clone=false"]
+    if dry_run:
+        return True, " ".join(cmd)
+    rc, out, err = run(cmd)
+    _GH_EXISTS.pop(f"{owner}/{repo}", None)
+    _GH_BRANCH.clear()
+    return rc == 0, (out or err)
+
+
+def prepare_publish_item(
+    item: dict[str, Any],
+    *,
+    dry_run: bool,
+    do_fork: bool,
+) -> tuple[bool, list[str]]:
+    path = item["abs"]
+    notes: list[str] = []
+    ok = True
+    clone_url = item.get("clone_url") or ""
+    snap_remote = item.get("snapshot_remote") or "ghub"
+
+    if item.get("local_only") and clone_url:
+        remote_name = snap_remote if snap_remote not in READONLY_REMOTE_NAMES else "ghub"
+        added, detail = ensure_remote(path, remote_name, clone_url, dry_run=dry_run)
+        notes.append(detail or f"add {remote_name} {clone_url}")
+        ok = ok and added
+        if added and not dry_run:
+            run_git(path, "fetch", "--prune", remote_name, dry_run=False)
+
+    if item.get("needs_fork"):
+        if not do_fork:
+            notes.append("NEEDS_FORK; re-run with --fork to create the writable repo")
+            ok = False
+        else:
+            forked, detail = fork_publish_repo(item, dry_run=dry_run)
+            notes.append(detail)
+            ok = ok and forked
+
+    publish_url = item.get("ssh_url") or item.get("remote_url") or ""
+    publish_remote = item.get("remote") or ""
+    if item.get("needs_retarget") and publish_url:
+        remote_name = publish_remote or "bos"
+        if item.get("needs_ssh") and not remote_name.endswith("-ssh") and remote_name != "ssh":
+            remote_name = ssh_remote_name_for(path, remote_name if remote_url_for(path, remote_name) else "bos")
+        added, detail = ensure_remote(path, remote_name, to_ssh_url(publish_url) or publish_url, dry_run=dry_run)
+        notes.append(detail or f"add {remote_name} {publish_url}")
+        ok = ok and added
+        publish_remote = remote_name
+
+    if item.get("needs_ssh"):
+        ssh_url = item.get("ssh_url") or to_ssh_url(item.get("remote_url") or clone_url)
+        https_name = ""
+        for remote in listed_remotes(path):
+            if is_https_url(remote.get("url") or "") and github_owner_repo(remote.get("url") or "") == (
+                item.get("publish_owner") or github_owner_repo(ssh_url)[0],
+                item.get("publish_repo") or github_owner_repo(ssh_url)[1],
+            ):
+                https_name = remote.get("name") or ""
+                break
+        remote_name = ssh_remote_name_for(path, https_name or publish_remote or snap_remote or "ghub")
+        added, detail = ensure_remote(path, remote_name, ssh_url, dry_run=dry_run)
+        notes.append(detail or f"add {remote_name} {ssh_url}")
+        ok = ok and added
+        publish_remote = remote_name
+
+    if item.get("shallow") or is_shallow_repo(path):
+        fetch_remotes = []
+        if publish_remote:
+            fetch_remotes.append(publish_remote)
+        fetch_remotes.extend(network_remote_names(path))
+        # Keep order, drop duplicates.
+        seen: set[str] = set()
+        ordered = []
+        for name in fetch_remotes:
+            if name and name not in seen:
+                seen.add(name)
+                ordered.append(name)
+        unshallowed, detail = unshallow_checkout(path, ordered, dry_run=dry_run)
+        notes.append(detail)
+        ok = ok and unshallowed
+
+    if publish_remote and remote_url_for(path, publish_remote) and not dry_run:
+        run_git(path, "fetch", "--prune", publish_remote, dry_run=False)
+    return ok, notes
+
+
+def snapshot_action_flags(info: dict[str, Any], snapshot_drift: bool) -> list[str]:
+    flags: list[str] = []
+    if snapshot_drift:
+        flags.append("DRIFT")
+    if info.get("ahead", 0) > 0:
+        flags.append("AHEAD")
+    if info.get("dirty") or info.get("needs_commit"):
+        flags.append("NEEDS_COMMIT")
+        flags.append("DIRTY")
+    if info.get("local_only"):
+        flags.append("LOCAL_REMOTE")
+    if info.get("shallow") and (
+        info.get("needs_push") or info.get("needs_prepare") or info.get("local_only")
+    ):
+        flags.append("SHALLOW")
+    if info.get("needs_fork"):
+        flags.append("NEEDS_FORK")
+    if info.get("needs_branch"):
+        flags.append("NEEDS_BRANCH")
+    if info.get("needs_retarget"):
+        flags.append("NEEDS_RETARGET")
+    if info.get("needs_ssh"):
+        flags.append("NEEDS_SSH")
+    if info.get("published") and info.get("ahead", 0) == 0 and not info.get("needs_push"):
+        flags.append("ON_REMOTE")
+    elif info.get("needs_push"):
+        flags.append("NEEDS_PUSH")
+    return flags
+
+
+def snapshot_item_actionable(info: dict[str, Any], snapshot_drift: bool) -> bool:
+    return bool(
+        snapshot_drift
+        or info.get("needs_push")
+        or info.get("needs_prepare")
+        or info.get("needs_fork")
+        or info.get("needs_branch")
+        or info.get("needs_retarget")
+        or info.get("needs_ssh")
+        or info.get("local_only")
+        or info.get("dirty")
+        or info.get("needs_commit")
+    )
 
 
 def regen_static_manifest(vendor: Path, workspace: Path) -> tuple[bool, str]:
@@ -1053,7 +1717,7 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
         want = snap.get("revision") or ""
         have = info["have"]
         snapshot_drift = have != want
-        if not snapshot_drift and not info["needs_push"]:
+        if not snapshot_item_actionable(info, snapshot_drift):
             if args.verbose:
                 print(f"[OK]      {path} {have[:12]}")
             continue
@@ -1064,21 +1728,13 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
             **info,
         }
         drifted.append(item)
-        flags = []
-        if snapshot_drift:
-            flags.append("DRIFT")
-        if info["ahead"] > 0:
-            flags.append("AHEAD")
-        if info["dirty"]:
-            flags.append("DIRTY")
-        if info["published"] and info["ahead"] == 0:
-            flags.append("ON_REMOTE")
-        else:
-            flags.append("NEEDS_PUSH")
+        flags = snapshot_action_flags(info, snapshot_drift)
         print(f"[{'+'.join(flags)}] {path}")
         print(f"           snapshot {want[:12]}  checkout {have[:12]}")
         if info.get("snapshot_remote"):
             print(f"           snapshot remote {info['snapshot_remote']}")
+        if info.get("clone_url"):
+            print(f"           manifest {info['clone_url']}")
         print_listed_remotes(info.get("remotes") or [])
         if info["remote_ref"]:
             print(
@@ -1087,7 +1743,17 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
             )
         elif info["needs_push"]:
             print("           remote tip unknown; HEAD is not on a network remote")
-        if info["remote"] and info["branch"]:
+        if info.get("needs_fork"):
+            print(f"           fork {info.get('fork_source') or '?'} -> {info.get('publish_owner')}/{info.get('publish_repo')}")
+        if info.get("needs_branch"):
+            print(f"           create branch {info.get('branch')} on {info.get('remote_url') or info.get('remote')}")
+        if info.get("needs_ssh"):
+            print(f"           create ssh remote {info.get('remote')}  {info.get('ssh_url') or info.get('remote_url')}")
+        if info.get("shallow"):
+            print("           shallow clone; fetch --unshallow before push")
+        if info.get("needs_commit"):
+            print("           uncommitted changes; commit before push")
+        if (info.get("needs_push") or info.get("needs_branch")) and info["remote"] and info["branch"]:
             target = format_remote_target(
                 info["remote"], info.get("remote_url") or "", f"HEAD:refs/heads/{info['branch']}"
             )
@@ -1139,45 +1805,141 @@ def cmd_snapshot_drift(args: argparse.Namespace) -> int:
             print(f"           push {target}")
 
     print("")
-    needs_push = [item for item in drifted if item.get("needs_push") or not item["published"]]
+    needs_commit = [item for item in drifted if item.get("needs_commit") or item.get("dirty")]
+    needs_fork = [item for item in drifted if item.get("needs_fork")]
+    needs_push = [
+        item
+        for item in drifted
+        if item.get("needs_push") or item.get("needs_branch") or not item["published"]
+    ]
+    needs_prepare = [
+        item
+        for item in drifted
+        if item.get("needs_prepare")
+        or item.get("needs_ssh")
+        or item.get("needs_fork")
+        or item.get("local_only")
+        or item.get("shallow")
+        or item.get("needs_retarget")
+    ]
     on_remote = [item for item in drifted if item["published"] and not item.get("needs_push")]
     ahead_n = len([item for item in drifted if item.get("ahead", 0) > 0])
     print(
         f"summary: drifted={len([i for i in drifted if i.get('want') and i.get('have') != i.get('want')])} "
-        f"ahead={ahead_n} needs_push={len(needs_push)} "
-        f"on_remote={len(on_remote)} missing={len(missing)} new={len(new_paths)}"
+        f"ahead={ahead_n} needs_commit={len(needs_commit)} needs_fork={len(needs_fork)} "
+        f"needs_push={len(needs_push)} prepare={len(needs_prepare)} on_remote={len(on_remote)} "
+        f"missing={len(missing)} new={len(new_paths)}"
     )
 
     if not drifted and not missing and not new_paths:
         print("summary: every snapshot project matches the current checkout and remote")
         return 0
 
+    if needs_commit:
+        print("repos that need commits:")
+        for item in needs_commit:
+            print(f"  - {item['path']}  {item['have'][:12]}  NEEDS_COMMIT")
+
+    if needs_fork:
+        print("repos that need a fork:")
+        for item in needs_fork:
+            print(
+                f"  - {item['path']}  {item.get('fork_source') or '?'} -> "
+                f"{item.get('publish_owner') or 'BlissOS'}/{item.get('publish_repo') or '?'}"
+            )
+
+    if needs_prepare:
+        print("repos that need prepare before push:")
+        for item in needs_prepare:
+            reasons = []
+            if item.get("local_only"):
+                reasons.append("LOCAL_REMOTE")
+            if item.get("shallow"):
+                reasons.append("SHALLOW")
+            if item.get("needs_fork"):
+                reasons.append("NEEDS_FORK")
+            if item.get("needs_branch"):
+                reasons.append("NEEDS_BRANCH")
+            if item.get("needs_retarget"):
+                reasons.append("NEEDS_RETARGET")
+            if item.get("needs_ssh"):
+                reasons.append("NEEDS_SSH")
+            print(f"  - {item['path']}  {', '.join(reasons) or 'prepare'}")
+
     if needs_push:
-        print("repos with work to push:")
+        print("repos that need a push:")
         for item in needs_push:
+            extra = "  NEEDS_COMMIT" if item.get("needs_commit") else ""
             print(
                 f"  - {item['path']}  {item['have'][:12]}  -> "
                 f"{format_remote_target(item.get('remote') or '', item.get('remote_url') or '', item.get('branch') or '')}"
+                f"{extra}"
             )
 
     rc = 2
+    prepared_ok = True
+    if getattr(args, "prepare", False) or getattr(args, "push", False):
+        prepare_list = needs_prepare
+        if prepare_list and (
+            getattr(args, "prepare", False)
+            or confirm(f"Prepare {len(prepare_list)} repo(s) (remotes/history/forks)?", assume_yes=args.yes)
+        ):
+            failed = 0
+            for item in prepare_list:
+                ok, notes = prepare_publish_item(
+                    item, dry_run=args.dry_run, do_fork=bool(getattr(args, "fork", False))
+                )
+                label = "DRY-RUN" if args.dry_run else ("PREPARED" if ok else "PREPARE_FAIL")
+                print(f"[{label}] {item['path']}")
+                for note in notes:
+                    if note:
+                        print(f"         {note}")
+                if not ok:
+                    failed += 1
+            prepared_ok = failed == 0
+            if failed:
+                print(f"summary: {failed} prepare step(s) failed")
+                if getattr(args, "prepare", False) and not getattr(args, "push", False):
+                    return 2
+        elif prepare_list:
+            print("prepare skipped")
+            prepared_ok = False
+    elif needs_prepare:
+        print("re-run with --prepare to add remotes, unshallow, and retarget forks")
+
     pushed_ok = False
     if getattr(args, "push", False) and needs_push:
         dirty_block = [item["path"] for item in needs_push if item["dirty"]]
-        no_remote = [item["path"] for item in needs_push if not item["remote"] or item["branch"] == "HEAD"]
-        pushable = [
-            item
-            for item in needs_push
-            if not item["dirty"] and item["remote"] and item["branch"] != "HEAD"
-        ]
+        blocked = []
+        pushable = []
+        for item in needs_push:
+            remote_url = remote_url_for(item["abs"], item.get("remote") or "") or item.get("remote_url") or ""
+            if item["dirty"]:
+                continue
+            if item.get("needs_fork") and not getattr(args, "fork", False):
+                blocked.append((item["path"], "needs fork"))
+                continue
+            if item.get("shallow") and is_shallow_repo(item["abs"]) and not args.dry_run:
+                blocked.append((item["path"], "still shallow"))
+                continue
+            if is_readonly_remote(item.get("remote") or "", remote_url):
+                blocked.append((item["path"], f"readonly remote {item.get('remote')} {remote_url}"))
+                continue
+            if item.get("needs_ssh") and not is_ssh_url(remote_url) and not args.dry_run:
+                blocked.append((item["path"], "needs ssh remote"))
+                continue
+            if not item.get("remote") or item.get("branch") == "HEAD":
+                blocked.append((item["path"], "no network remote/branch"))
+                continue
+            pushable.append(item)
         if dirty_block:
             print("skip dirty checkouts until they are committed:")
             for path in dirty_block:
                 print(f"  - {path}")
-        if no_remote:
-            print("skip checkouts with no network remote/branch:")
-            for path in no_remote:
-                print(f"  - {path}")
+        if blocked:
+            print("skip checkouts that are not ready to push:")
+            for path, reason in blocked:
+                print(f"  - {path}: {reason}")
         if pushable and confirm(f"Push {len(pushable)} drifted repo(s)?", assume_yes=args.yes):
             failed = 0
             for item in pushable:
@@ -1438,6 +2200,16 @@ def main() -> int:
         "--push",
         action="store_true",
         help="With --snapshot-drift or --tree-sync, offer to push drifted repos that are not on a remote",
+    )
+    chk.add_argument(
+        "--prepare",
+        action="store_true",
+        help="Add network/SSH remotes, unshallow history, and retarget BlissRoms checkouts before push",
+    )
+    chk.add_argument(
+        "--fork",
+        action="store_true",
+        help="With --prepare, create missing BlissOS/Bliss-Bass forks",
     )
     chk.add_argument("--yes", action="store_true", help="Accept push/regen prompts")
     chk.add_argument("--dry-run", action="store_true", help="Show push/regen actions without doing them")

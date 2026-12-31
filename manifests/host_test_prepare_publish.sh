@@ -1,0 +1,271 @@
+#!/bin/bash
+# Fixture test: --prepare retargets BlissRoms checkouts, adds SSH remotes,
+# rewrites local-only clones onto the manifest URL, and unshallows history.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VENDOR_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+FAIL=0
+pass() { echo "[PASS] $*"; }
+fail() { echo "[FAIL] $*"; FAIL=$((FAIL + 1)); }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+git_id() {
+    git -C "$1" config user.email "test@example.com"
+    git -C "$1" config user.name "Prepare Publish"
+    git -C "$1" config commit.gpgsign false
+}
+
+make_repo() {
+    local bare="$1" work="$2"
+    git init -q --bare "$bare"
+    git init -q "$work"
+    git_id "$work"
+    echo seed > "$work/README"
+    git -C "$work" add README
+    git -C "$work" commit -q -m "seed"
+    git -C "$work" branch -M xylobium
+    git -C "$work" remote add BlissRoms "$bare"
+    git -C "$work" push -q -u BlissRoms HEAD
+}
+
+run_check() {
+    python3 "${VENDOR_DIR}/manifests/workspace_revs.py" \
+        --vendor "$WORK/vendor" \
+        --workspace "$WORK/workspace" \
+        check --snapshot-drift --static-manifest "$WORK/workspace/.repo/manifests/android-x86/snapshots/xylobium-x86-fixture.xml" "$@"
+}
+
+mkdir -p "$WORK/vendor/manifests" "$WORK/workspace/.repo/manifests/android-x86/snapshots" \
+    "$WORK/workspace/packages/apps/Demo" "$WORK/remotes" "$WORK/blissos" "$WORK/bin"
+cp "$VENDOR_DIR/manifests/update-snapshot.sh" "$WORK/vendor/manifests/update-snapshot.sh"
+chmod +x "$WORK/vendor/manifests/update-snapshot.sh"
+
+cat > "$WORK/bin/repo" <<'EOF'
+#!/bin/bash
+if [ "$1" = "list" ]; then
+    echo "packages/apps/Demo"
+    exit 0
+fi
+echo "unexpected repo $*" >&2
+exit 1
+EOF
+chmod +x "$WORK/bin/repo"
+export PATH="$WORK/bin:$PATH"
+export BLISS_SKIP_GH=1
+export BLISSOS_REMOTE_BASE="$WORK/blissos"
+
+make_repo "$WORK/remotes/platform_demo.git" "$WORK/workspace/packages/apps/Demo"
+old="$(git -C "$WORK/workspace/packages/apps/Demo" rev-parse HEAD)"
+git -C "$WORK/workspace/packages/apps/Demo" commit -q --allow-empty -m "x86 work"
+moved="$(git -C "$WORK/workspace/packages/apps/Demo" rev-parse HEAD)"
+
+cat > "$WORK/workspace/.repo/manifests/default.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="BlissRoms" fetch="ssh://git@github.com/BlissRoms"/>
+  <project path="packages/apps/Demo" name="platform_demo" remote="BlissRoms" revision="xylobium"/>
+</manifest>
+EOF
+cat > "$WORK/workspace/.repo/manifests/android-x86/snapshots/xylobium-x86-fixture.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="BlissRoms" fetch="${WORK}/remotes"/>
+  <project path="packages/apps/Demo" name="platform_demo" remote="BlissRoms" revision="${moved}" dest-branch="xylobium" upstream="xylobium"/>
+</manifest>
+EOF
+
+if run_check >"$WORK/drift.log" 2>&1; then
+    fail "BlissRoms ahead checkout should fail --snapshot-drift"
+else
+    if grep -q 'NEEDS_RETARGET' "$WORK/drift.log" && grep -q 'NEEDS_FORK' "$WORK/drift.log" && grep -q 'NEEDS_PUSH' "$WORK/drift.log"; then
+        pass "BlissRoms checkout is retargeted and marked for a BlissOS fork"
+    else
+        fail "BlissRoms drift output missing NEEDS_RETARGET/NEEDS_FORK"
+        cat "$WORK/drift.log"
+    fi
+    if grep -q 'repos that need a fork:' "$WORK/drift.log" && grep -q 'repos that need a push:' "$WORK/drift.log"; then
+        pass "BlissRoms summary lists fork and push separately"
+    else
+        fail "BlissRoms summary missing fork/push lists"
+        cat "$WORK/drift.log"
+    fi
+    if grep -q 'BlissRoms' "$WORK/drift.log" && grep -q "${WORK}/blissos/platform_demo" "$WORK/drift.log"; then
+        pass "report names the BlissRoms remote and BlissOS publish URL"
+    else
+        fail "report missing BlissRoms/BlissOS URLs"
+        cat "$WORK/drift.log"
+    fi
+fi
+
+if run_check --prepare --fork --yes --dry-run >"$WORK/prepare-dry.log" 2>&1; then
+    :
+fi
+if grep -q 'DRY-RUN' "$WORK/prepare-dry.log" && grep -q 'git clone --bare' "$WORK/prepare-dry.log"; then
+    pass "--prepare --fork --dry-run shows the fork clone"
+else
+    fail "prepare dry-run missing fork command"
+    cat "$WORK/prepare-dry.log"
+fi
+
+if run_check --prepare --fork --yes >"$WORK/prepare.log" 2>&1; then
+    :
+fi
+if [ -d "$WORK/blissos/platform_demo" ] && git -C "$WORK/workspace/packages/apps/Demo" remote | grep -qx bos; then
+    pass "--prepare --fork creates the BlissOS remote and local bos remote"
+else
+    fail "prepare did not create BlissOS fork/remote"
+    cat "$WORK/prepare.log"
+    git -C "$WORK/workspace/packages/apps/Demo" remote -v
+fi
+
+# HTTPS-only GitHub remote should grow an SSH push remote.
+git -C "$WORK/workspace/packages/apps/Demo" remote remove bos
+git -C "$WORK/workspace/packages/apps/Demo" remote add ghub "https://github.com/BlissOS/platform_demo"
+if run_check >"$WORK/https.log" 2>&1; then
+    :
+fi
+if grep -q 'NEEDS_SSH' "$WORK/https.log" && grep -q 'git@github.com:BlissOS/platform_demo.git' "$WORK/https.log"; then
+    pass "HTTPS-only checkout is marked NEEDS_SSH"
+else
+    fail "HTTPS-only checkout missing NEEDS_SSH"
+    cat "$WORK/https.log"
+fi
+if run_check --prepare --yes >"$WORK/ssh.log" 2>&1; then
+    :
+fi
+ssh_url="$(git -C "$WORK/workspace/packages/apps/Demo" remote get-url ghub-ssh 2>/dev/null || true)"
+https_url="$(git -C "$WORK/workspace/packages/apps/Demo" remote get-url ghub 2>/dev/null || true)"
+if [ "$ssh_url" = "git@github.com:BlissOS/platform_demo.git" ] && [ "$https_url" = "https://github.com/BlissOS/platform_demo" ]; then
+    pass "--prepare creates ghub-ssh for an HTTPS-only remote"
+else
+    fail "prepare did not add ghub-ssh (got '$ssh_url', https '$https_url')"
+    git -C "$WORK/workspace/packages/apps/Demo" remote -v
+    cat "$WORK/ssh.log"
+fi
+
+# Local-only clone of another working tree.
+git clone -q "$WORK/workspace/packages/apps/Demo" "$WORK/local-src"
+rm -rf "$WORK/workspace/packages/apps/Demo"
+git clone -q "$WORK/local-src" "$WORK/workspace/packages/apps/Demo"
+if run_check >"$WORK/local.log" 2>&1; then
+    fail "local-only clone should fail --snapshot-drift"
+else
+    if grep -q 'LOCAL_REMOTE' "$WORK/local.log"; then
+        pass "local-only clone is reported as LOCAL_REMOTE"
+    else
+        fail "local-only clone missing LOCAL_REMOTE"
+        cat "$WORK/local.log"
+    fi
+fi
+if run_check --prepare --yes >"$WORK/local-prepare.log" 2>&1; then
+    :
+fi
+if git -C "$WORK/workspace/packages/apps/Demo" remote get-url ghub >/dev/null 2>&1 \
+    || git -C "$WORK/workspace/packages/apps/Demo" remote get-url BlissRoms >/dev/null 2>&1; then
+    pass "--prepare adds a network remote for a local-only clone"
+else
+    fail "prepare did not add a network remote"
+    git -C "$WORK/workspace/packages/apps/Demo" remote -v
+    cat "$WORK/local-prepare.log"
+fi
+
+# Shallow clone needs --unshallow before push.
+git init -q "$WORK/shallow-src"
+git_id "$WORK/shallow-src"
+echo seed > "$WORK/shallow-src/README"
+git -C "$WORK/shallow-src" add README
+git -C "$WORK/shallow-src" commit -q -m "seed"
+git -C "$WORK/shallow-src" commit -q --allow-empty -m "second"
+git -C "$WORK/shallow-src" branch -M xylobium
+git init -q --bare "$WORK/remotes/shallow.git"
+git -C "$WORK/remotes/shallow.git" symbolic-ref HEAD refs/heads/xylobium
+git -C "$WORK/shallow-src" push -q "$WORK/remotes/shallow.git" xylobium
+rm -rf "$WORK/workspace/packages/apps/Demo"
+git clone -q --depth 1 "file://$WORK/remotes/shallow.git" "$WORK/workspace/packages/apps/Demo"
+git_id "$WORK/workspace/packages/apps/Demo"
+git -C "$WORK/workspace/packages/apps/Demo" checkout -q -B xylobium
+git -C "$WORK/workspace/packages/apps/Demo" commit -q --allow-empty -m "shallow work"
+if [ "$(git -C "$WORK/workspace/packages/apps/Demo" rev-parse --is-shallow-repository)" != "true" ]; then
+    fail "shallow fixture clone is not shallow"
+    git -C "$WORK/workspace/packages/apps/Demo" status -sb
+    git -C "$WORK/remotes/shallow.git" log --oneline --all
+fi
+shallow_head="$(git -C "$WORK/workspace/packages/apps/Demo" rev-parse HEAD)"
+cat > "$WORK/workspace/.repo/manifests/android-x86/snapshots/xylobium-x86-fixture.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="BlissRoms" fetch="${WORK}/remotes"/>
+  <project path="packages/apps/Demo" name="platform_demo" remote="BlissRoms" revision="${shallow_head}" dest-branch="xylobium" upstream="xylobium"/>
+</manifest>
+EOF
+if run_check >"$WORK/shallow.log" 2>&1; then
+    fail "shallow checkout should fail --snapshot-drift"
+else
+    if grep -q 'SHALLOW' "$WORK/shallow.log"; then
+        pass "shallow checkout is reported as SHALLOW"
+    else
+        fail "shallow checkout missing SHALLOW"
+        cat "$WORK/shallow.log"
+    fi
+fi
+if run_check --prepare --yes >"$WORK/shallow-prepare.log" 2>&1; then
+    :
+fi
+if [ "$(git -C "$WORK/workspace/packages/apps/Demo" rev-parse --is-shallow-repository)" = "false" ] \
+    && grep -q 'SHALLOW' "$WORK/shallow.log"; then
+    pass "--prepare unshallows a shallow checkout"
+else
+    fail "prepare did not unshallow the checkout"
+    cat "$WORK/shallow-prepare.log"
+fi
+
+# bass-core / los-tv-x86 remotes must be forked into BlissOS, not pushed upstream.
+git init -q --bare "$WORK/remotes/external_minigbm.git"
+git -C "$WORK/remotes/external_minigbm.git" symbolic-ref HEAD refs/heads/lineage-24.0
+rm -rf "$WORK/workspace/external/minigbm"
+mkdir -p "$WORK/workspace/external/minigbm"
+git init -q "$WORK/workspace/external/minigbm"
+git_id "$WORK/workspace/external/minigbm"
+echo seed > "$WORK/workspace/external/minigbm/README"
+git -C "$WORK/workspace/external/minigbm" add README
+git -C "$WORK/workspace/external/minigbm" commit -q -m "seed"
+git -C "$WORK/workspace/external/minigbm" branch -M lineage-24.0
+git -C "$WORK/workspace/external/minigbm" remote add bass-core "$WORK/remotes/external_minigbm.git"
+git -C "$WORK/workspace/external/minigbm" push -q -u bass-core HEAD
+git -C "$WORK/workspace/external/minigbm" commit -q --allow-empty -m "x86 work"
+bass_head="$(git -C "$WORK/workspace/external/minigbm" rev-parse HEAD)"
+cat > "$WORK/workspace/.repo/manifests/android-x86/snapshots/xylobium-x86-fixture.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="bass-core" fetch="https://github.com/los-tv-x86"/>
+  <project path="external/minigbm" name="external_minigbm" remote="bass-core" revision="${bass_head}" dest-branch="lineage-24.0" upstream="lineage-24.0"/>
+</manifest>
+EOF
+if run_check >"$WORK/bass.log" 2>&1; then
+    fail "bass-core ahead checkout should fail --snapshot-drift"
+else
+    if grep -q 'NEEDS_RETARGET' "$WORK/bass.log" && grep -q 'NEEDS_FORK' "$WORK/bass.log" \
+        && grep -q 'los-tv-x86/external_minigbm' "$WORK/bass.log" \
+        && grep -q 'BlissOS/external_minigbm' "$WORK/bass.log"; then
+        pass "bass-core checkout is forked toward BlissOS instead of los-tv-x86"
+    else
+        fail "bass-core drift output missing BlissOS fork/retarget"
+        cat "$WORK/bass.log"
+    fi
+    if grep -q 'push bass-core' "$WORK/bass.log"; then
+        fail "bass-core drift output still proposes a los-tv-x86 push"
+        cat "$WORK/bass.log"
+    else
+        pass "bass-core drift output does not propose pushing to los-tv-x86"
+    fi
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+    echo "$FAIL fixture assertion(s) failed"
+    exit 1
+fi
+echo "all fixture assertions passed"

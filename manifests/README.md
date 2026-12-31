@@ -33,18 +33,41 @@ A local snapshot regen can pin unpushed HEADs, so the remote tip is what
 shows leftover work such as `device/generic/x86_64_tablet` being ahead of
 `ghub/xylobium-x86`. Use `--fetch` to refresh those remote-tracking refs
 first. Flagged checkouts print every git remote name and URL, plus the
-remote/branch `--push` would use.
+remote/branch `--push` would use. Each result is labeled `NEEDS_COMMIT`
+when the checkout is dirty, `NEEDS_FORK` when BlissOS does not yet have
+the repo, and `NEEDS_PUSH` when commits still need to be published.
+The summary repeats those three lists.
+
+BlissOS, BlissOS-private, and android-generic remotes are writable.
+android-generic pushes use the Bliss OS branch names `xylobium-x86` or
+`xylobium-x86-celadon`, not upstream `main`/`celadon`. BlissRoms,
+Waydroid, Celadon, bass-core/`los-tv-x86`, Bliss-Bass, and other
+upstream GitHub orgs are fetch-only and should be forked into BlissOS.
+Those checkouts are reported as `NEEDS_RETARGET`, and as `NEEDS_FORK`
+or `NEEDS_BRANCH` when BlissOS does not yet have the repo or an
+`xylobium-x86` branch. Push prefers an existing
+`git@`/`ssh://` remote; HTTPS-only checkouts are `NEEDS_SSH` until
+`--prepare` adds one. Local Bass clones (`LOCAL_REMOTE`) and shallow
+checkouts (`SHALLOW`) also need `--prepare` so the tool can add the
+manifest network remote and `git fetch --unshallow` before publishing.
 
 ```bash
 vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift
+vendor/bliss/manifests/prepare-publish.sh --dry-run
+vendor/bliss/manifests/prepare-publish.sh --yes
+vendor/bliss/manifests/prepare-publish.sh --fork --yes
 vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift --push
 # non-interactive:
 vendor/bliss/manifests/check-workspace-drift.sh --snapshot-drift --push --yes --regen
 ```
 
-`--push` lists those drifted repos, asks before publishing them, then asks
-before regenerating the static snapshot. Use `--dry-run` to print the push
-commands only. Dirty checkouts are skipped until they are committed.
+`--prepare` adds the missing remotes and history. `--fork` creates a
+missing BlissOS repository. `--push` lists drifted repos, refuses
+non-BlissOS and still-shallow checkouts, asks before publishing,
+then asks before regenerating the static snapshot. Use `--dry-run` to
+print the commands only. Dirty checkouts are skipped until they are
+committed. After the BlissOS `xylobium-x86` branches exist, retarget the
+living manifest with `extend-project` in `android-x86/blissos.xml`.
 
 Find git dirs that `repo` does not know about:
 

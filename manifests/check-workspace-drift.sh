@@ -12,6 +12,7 @@
 #   manifests/check-workspace-drift.sh --tree-sync --fetch
 #   manifests/check-workspace-drift.sh --snapshot-drift
 #   manifests/check-workspace-drift.sh --snapshot-drift --push
+#   manifests/check-workspace-drift.sh --snapshot-drift --prepare [--fork]
 #   manifests/check-workspace-drift.sh --snapshot-drift --push --yes --regen
 #
 # Exit 2 if any path drifted or is missing vs the snapshot(s).
@@ -22,6 +23,10 @@
 # static snapshot revision, or whose HEAD is ahead of the last pushed remote
 # branch. --push offers to publish that list, then offers to regenerate the
 # snapshot. Use --fetch to update remote-tracking refs first.
+# Writable remotes are BlissOS and android-generic (xylobium-x86*).
+# --prepare retargets BlissRoms, Waydroid, bass-core, and other upstream
+# checkouts to BlissOS forks, creates an SSH push remote when only HTTPS exists,
+# unshallows history, and can --fork a missing BlissOS repo.
 set -euo pipefail
 
 VENDOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
