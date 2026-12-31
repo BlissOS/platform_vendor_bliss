@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Cheap sweep vs last snapshots, or a live dirty/unpushed tree scan.
+#
+#   private/manifests/workspace-revs.yaml
+#   private/manifests/tree-revs.yaml
+#
+#   manifests/check-workspace-drift.sh
+#   manifests/check-workspace-drift.sh --push-review
+#   manifests/check-workspace-drift.sh --vendor-only
+#   manifests/check-workspace-drift.sh --tree-only
+#   manifests/check-workspace-drift.sh --tree-sync
+#   manifests/check-workspace-drift.sh --tree-sync --fetch
+#
+# Exit 2 if any path drifted or is missing vs the snapshot(s).
+# --tree-sync exits 2 when a repo checkout has uncommitted changes or a HEAD
+# that is not on a network remote. Local filesystem remotes are reported as
+# LOCAL_REMOTE; confirm those SHAs with verify-snapshot-pins.sh.
+set -euo pipefail
+
+VENDOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORKSPACE="${BLISS_WORKSPACE_DIR:-$(cd "$VENDOR_DIR/../.." && pwd)}"
+
+exec python3 "${VENDOR_DIR}/manifests/workspace_revs.py" \
+  --vendor "$VENDOR_DIR" \
+  --workspace "$WORKSPACE" \
+  check \
+  "$@"

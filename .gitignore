@@ -1,3 +1,7 @@
 proprietary/*
 prebuilt/archive
 prebuilt/generated/*
+private/
+manifests/__pycache__/
+tools/__pycache__/
+build/tools/__pycache__/
